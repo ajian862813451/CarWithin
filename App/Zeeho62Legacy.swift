@@ -385,6 +385,13 @@ enum Zeeho62Legacy {
             self.ports = ports; self.identityProvider = identityProvider; self.log = log
         }
 
+        /// 输入诊断：按字节打印仪表发来的帧，用来确认车把按键的真实格式。
+        /// 覆盖会话控制、媒体控制两条通道；只记录原始载荷，不改变既有行为。
+        private func logInput(_ name: String, _ payload: Data) {
+            let head = payload.prefix(64).map { String(format: "%02x", $0) }.joined(separator: " ")
+            log("[按键诊断] \(name) \(payload.count) 字节: \(head)\(payload.count > 64 ? " …" : "")")
+        }
+
         func start() throws {
             let loaded = try identityProvider()
             condition.lock(); identity = loaded; condition.unlock()
@@ -578,6 +585,8 @@ enum Zeeho62Legacy {
                     break
                 case 0x10690 where isZeeho, 0x10780 where isZeeho:
                     // 极核上报 FTP 速率和运行日志，投屏会话只确认收到。
+                    // 车把按键帧有可能夹在这些上报里，顺手留原始字节供诊断。
+                    logInput(String(format: "极核上报 0x%08x", request.command), request.payload)
                     break
                 case 0x103e0 where isZeeho:
                     // 0x103e1 是收件确认。序列号校验结果使用独立命令。
@@ -629,7 +638,10 @@ enum Zeeho62Legacy {
                 case 0x20021, 0x20031, 0x204c1, 0x20491, 0x20051, 0x20591, 0x205a1, 0x70000001:
                     continue // 回应不再回应，避免往返循环。
                 default:
-                    throw TailingError.protocolFailure(String(format: "未支持的协商命令 0x%08x", request.command))
+                    // 车上按键可能从这条通道下来（新版 TailingConnection 已这样处理）。
+                    // 不认识的命令只记原始帧，不中断会话，避免投屏被断开、仪表退回原生界面。
+                    logInput(String(format: "会话控制 0x%08x", request.command), request.payload)
+                    continue
                 }
                 try replyControl(socket, request, payload: payload)
                 if request.command == 0x20000 && !reverseStarted {
@@ -742,10 +754,14 @@ enum Zeeho62Legacy {
                     response = 0x31; payload.appendLE(UInt32(5002)); payload.appendLE(UInt32(1))
                 case 0x60:
                     response = 0x61; payload = try TailingProtocol.json(["supportFunction": 0])
-                case 0x20: continue // 不执行反控触摸。
+                case 0x20:
+                    // 仪表屏触摸 / 车把按键事件：先抓原始载荷，确认键码后再决定转发方式。
+                    logInput("反控输入 0x20", request.payload)
+                    continue
                 default:
                     response = 0x7f02
                     log(String(format: "媒体控制通道暂不支持 0x%04x", request.command))
+                    logInput(String(format: "媒体控制 0x%04x", request.command), request.payload)
                 }
                 try socket.write(TailingProtocol.auxiliary(response, token: request.token, payload: payload))
             }
