@@ -13,15 +13,12 @@ import Foundation
 enum ZeehoKeyAutoRestore {
     /// 按键后允许操作原车机的时间，到点自动切回 CarPlay。
     static let restoreDelay: TimeInterval = 5
-    /// 恢复完成后的冷却期：期间忽略新的按键通知，避免刚切回 CarPlay 又被连按切走。
-    static let cooldown: TimeInterval = 3
 
     /// 上层注入的恢复动作（VC 复用 restartCarPlay）。
     private static var onRestore: (() -> Void)?
     private static var workItem: DispatchWorkItem?
     private static let lock = NSLock()
     private static var generation: UInt64 = 0
-    private static var nextAllowed = Date.distantPast
 
     /// 由 VC 在安装回调时设置。设置新回调会同时取消任何挂起的恢复。
     static func configure(onRestore: @escaping () -> Void) {
@@ -33,15 +30,10 @@ enum ZeehoKeyAutoRestore {
         lock.unlock()
     }
 
-    /// 收到车把按键通知：安排一次延迟恢复。重复按键会重置计时（以最后一次按键为准）。
-    /// 冷却期内（刚恢复完）的按键会被忽略，避免连按造成反复重启。
+    /// 收到车把按键通知：安排一次延迟恢复。
+    /// 每次按键都会取消上一次计时并重新开始，5 秒后恢复 —— 以最后一次按键为准。
     static func keyPressed() {
         lock.lock()
-        let now = Date()
-        guard now >= nextAllowed else {
-            lock.unlock()
-            return
-        }
         generation &+= 1
         let token = generation
         workItem?.cancel()
@@ -49,8 +41,6 @@ enum ZeehoKeyAutoRestore {
             lock.lock()
             guard token == generation, let action = onRestore else { lock.unlock(); return }
             workItem = nil
-            // 恢复动作执行后进入冷却期。
-            nextAllowed = Date().addingTimeInterval(cooldown)
             lock.unlock()
             DispatchQueue.main.async { action() }
         }
