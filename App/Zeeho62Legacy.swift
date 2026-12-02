@@ -411,16 +411,13 @@ enum Zeeho62Legacy {
             guard let object = try? TailingProtocol.object(request.payload),
                   object["code"] != nil || object["type"] != nil else { return false }
 
-            // 保住会话：回 command+1 空 ACK，保留 identifier（与 0x103b0 等通知一致）。
-            // 回包失败只记日志、不抛错，避免影响投屏主流程。
-            do {
-                try replyControl(socket, request, payload: Data())
-            } catch {
-                log("按键通知 ACK 发送失败：\(error.localizedDescription)")
-            }
+            // ZEEHO_KEY: 故意不回 ACK —— 让仪表退出投屏、切回原车机界面供用户操作；
+            // 同时安排 restoreDelay 秒后自动恢复 CarPlay（手机端手动停止会取消）。
+            // 只记结构化日志，不抛错、不改变会话状态。
             let code = object["code"] ?? "?"
             let type = object["type"] ?? "?"
             logInput(String(format: "车把按键 code=\(code) type=\(type) cmd=0x%08x", request.command), request.payload)
+            ZeehoKeyAutoRestore.keyPressed()
             return true
         }
 

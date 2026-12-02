@@ -934,6 +934,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self?.hideFullscreen()
         }
         receiver.onFailure = { [weak self] in self?.stop() }
+        // ZEEHO_KEY: 极核车把按键后延迟自动恢复 CarPlay；只在本机 CarPlay 模式生效。
+        ZeehoKeyAutoRestore.configure { [weak self] in
+            guard let self, self.running, self.modeControl.selectedSegmentIndex == 1 else { return }
+            self.restartCarPlay(reason: "车把按键临时切回原车机，自动恢复 CarPlay")
+        }
         bluetooth.onFailure = { [weak self] message in
             self?.stop()
             self?.statusLabel.text = message
@@ -1760,7 +1765,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
     }
     @objc private func toggleReceiver() {
-        if running || waitingForNetwork { stop(); return }
+        // ZEEHO_KEY: 用户在手机端主动停止 —— 取消挂起的按键自动恢复（唯一例外）。
+        if running || waitingForNetwork { ZeehoKeyAutoRestore.cancel(); stop(); return }
         if !restartingAutomatically { networkRestartCount = 0 }
         clearStartupHint()
         updateCheckTask?.cancel()
