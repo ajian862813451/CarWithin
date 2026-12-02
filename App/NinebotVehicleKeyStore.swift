@@ -46,9 +46,13 @@ struct NinebotVehicleKeyStore {
         if status == errSecItemNotFound { return Record() }
         guard status == errSecSuccess else { throw Failure.system(status) }
         guard let data = result as? Data,
-              let record = try? JSONDecoder().decode(Record.self, from: data),
-              [record.confirmedKey, record.pendingKey].allSatisfy({ $0 == nil || $0!.count == 32 || $0!.count == 16 })
+              let record = try? JSONDecoder().decode(Record.self, from: data)
         else { throw Failure.invalidRecord }
+        // 拆分原复合闭包，避免 Swift 编译器对该表达式类型检查超时（逻辑等价）。
+        let keys: [Data?] = [record.confirmedKey, record.pendingKey]
+        for key in keys {
+            if let key, key.count != 32 && key.count != 16 { throw Failure.invalidRecord }
+        }
         return record
     }
 
