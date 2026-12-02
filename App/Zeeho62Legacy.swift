@@ -392,6 +392,38 @@ enum Zeeho62Legacy {
             log("[按键诊断] \(name) \(payload.count) 字节: \(head)\(payload.count > 64 ? " …" : "")")
         }
 
+        /// 处理极核仪表（AE6）车把按键通知：会话控制通道 0x103xx 段的 JSON 帧。
+        ///
+        /// 背景：车把按键经仪表转成 `command 0x10350`、payload 形如 `{"code":4357,"type":1}`。
+        /// 同段 0x103b0/0x103a0/0x103e0 等通知按 MotoPlay 约定需要回一个
+        /// `command+1` 的空确认（identifier 原样回显）；不回会让仪表等待约 10 秒后主动关闭会话，
+        /// 表现为「一按按键就退出 CarPlay」。
+        ///
+        /// 作用域：仅 `isZeeho`（AE6 / 极核 6.2 寸）路径生效；台铃等非极核协议不受影响。
+        /// 返回值：true 表示本帧已处理（已回 ACK），调用方应 continue；false 表示非按键帧、按原流程走。
+        ///
+        /// 这是一个独立方法，便于上游单独 cherry-pick，不影响其它车型流程。
+        @discardableResult
+        private func handleZeehoKeyNotification(_ request: TailingProtocol.Control, socket: TailingSocket) -> Bool {
+            guard isZeeho else { return false }
+            // 0x103xx 通知段：只处理带 JSON 载荷、且包含 code/type 的按键帧。
+            guard (0x10300...0x103ff).contains(request.command) else { return false }
+            guard let object = try? TailingProtocol.object(request.payload),
+                  object["code"] != nil || object["type"] != nil else { return false }
+
+            // 保住会话：回 command+1 空 ACK，保留 identifier（与 0x103b0 等通知一致）。
+            // 回包失败只记日志、不抛错，避免影响投屏主流程。
+            do {
+                try replyControl(socket, request, payload: Data())
+            } catch {
+                log("按键通知 ACK 发送失败：\(error.localizedDescription)")
+            }
+            let code = object["code"] ?? "?"
+            let type = object["type"] ?? "?"
+            logInput(String(format: "车把按键 code=\(code) type=\(type) cmd=0x%08x", request.command), request.payload)
+            return true
+        }
+
         func start() throws {
             let loaded = try identityProvider()
             condition.lock(); identity = loaded; condition.unlock()
@@ -638,8 +670,9 @@ enum Zeeho62Legacy {
                 case 0x20021, 0x20031, 0x204c1, 0x20491, 0x20051, 0x20591, 0x205a1, 0x70000001:
                     continue // 回应不再回应，避免往返循环。
                 default:
-                    // 车上按键可能从这条通道下来（新版 TailingConnection 已这样处理）。
-                    // 不认识的命令只记原始帧，不中断会话，避免投屏被断开、仪表退回原生界面。
+                    // 极核车把按键通知（独立方法，仅 AE6 生效；已回 ACK 保住会话）。
+                    if handleZeehoKeyNotification(request, socket: socket) { continue }
+                    // 其它未知命令：只记原始帧，不中断会话（与新版 TailingConnection 一致）。
                     logInput(String(format: "会话控制 0x%08x", request.command), request.payload)
                     continue
                 }
