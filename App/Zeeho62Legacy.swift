@@ -411,12 +411,16 @@ enum Zeeho62Legacy {
             guard let object = try? TailingProtocol.object(request.payload),
                   object["code"] != nil || object["type"] != nil else { return false }
 
-            // ZEEHO_KEY: 故意不回 ACK —— 让仪表退出投屏、切回原车机界面供用户操作；
-            // 同时安排 restoreDelay 秒后自动恢复 CarPlay（手机端手动停止会取消）。
-            // 只记结构化日志，不抛错、不改变会话状态。
+            // ZEEHO_KEY: 只把 type==1（按下）当作一次按键；type==0 是松开，忽略。
+            // 实车发现同一次按下可能上报多个 code，松开帧若也触发会造成反复重启。
+            let typeValue = (object["type"] as? NSNumber)?.intValue
             let code = object["code"] ?? "?"
             let type = object["type"] ?? "?"
             logInput(String(format: "车把按键 code=\(code) type=\(type) cmd=0x%08x", request.command), request.payload)
+            guard typeValue == 1 else { return true }
+
+            // 故意不回 ACK —— 让仪表退出投屏、切回原车机界面供用户操作；
+            // 同时安排 restoreDelay 秒后自动恢复 CarPlay（手机端手动停止会取消）。
             ZeehoKeyAutoRestore.keyPressed()
             return true
         }
