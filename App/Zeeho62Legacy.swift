@@ -49,7 +49,7 @@ enum Zeeho62Legacy {
 
         private final class Session: @unchecked Sendable {
             /// ZEEHO_KEY: 每帧 autoreleasepool 的返回值，替代原来的 continue/break。
-            private enum FrameOutcome { case again, stop }
+            private enum FrameOutcome: Equatable { case again, stop }
             let queue: DispatchQueue
             let onState: (String) -> Void
             let onLog: (String) -> Void
