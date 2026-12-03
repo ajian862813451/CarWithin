@@ -11,7 +11,7 @@ enum BMSCardRenderer {
 
     static func render(_ reading: ANTBMSReading?, configuration: ANTBMSCardConfiguration, status: String = "") -> CGImage? {
         if reading == nil, configuration.lossDisplay == .hidden { return nil }
-        let fields = configuration.fields
+        let fields = reading.map { configuration.displayFields(for: $0) } ?? configuration.fields
         let secondaryCount = max(0, fields.count - 1)
         let rows = secondaryCount <= 2 ? secondaryCount : (secondaryCount + 1) / 2
         let height: Int

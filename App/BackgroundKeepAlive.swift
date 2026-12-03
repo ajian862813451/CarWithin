@@ -111,7 +111,9 @@ final class BackgroundKeepAlive {
             try session.setActive(true)
             let player = try player ?? AVAudioPlayer(data: Self.silentWAV)
             player.numberOfLoops = -1
-            player.volume = 0
+            // ZEEHO_KEY: 0 音量在部分 iOS 版本上会被判定为「没有真实播放」，锁屏几分钟后
+            // 进程仍会被回收。改成极低音量（-80 dB 左右，听不见）播真实采样，保活更稳。
+            player.volume = 0.02
             self.player = player
             guard player.play() else {
                 self.player = nil
@@ -127,7 +129,9 @@ final class BackgroundKeepAlive {
         }
     }
 
-    /// One second of 8 kHz mono 16-bit silence.
+    /// One second of 8 kHz mono 16-bit near-silence.
+    /// ZEEHO_KEY: 全零采样在部分 iOS 版本上被当作「无输出」，保活会被提前回收；
+    /// 这里用振幅 ±96（约 -50 dBFS）的低噪，再乘以 0.02 音量，听感上仍然是静音。
     private static let silentWAV: Data = {
         let rate: UInt32 = 8_000, samples = rate
         let dataBytes = samples * 2
@@ -137,7 +141,14 @@ final class BackgroundKeepAlive {
         wav.append(contentsOf: Array("RIFF".utf8)); u32(36 + dataBytes); wav.append(contentsOf: Array("WAVE".utf8))
         wav.append(contentsOf: Array("fmt ".utf8)); u32(16); u16(1); u16(1); u32(rate); u32(rate * 2); u16(2); u16(16)
         wav.append(contentsOf: Array("data".utf8)); u32(dataBytes)
-        wav.append(Data(count: Int(dataBytes)))
+        var payload = Data(capacity: Int(dataBytes))
+        var seed: UInt32 = 0x9E37_79B9
+        for _ in 0..<samples {
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            let value = Int16(Int((seed >> 24) & 0xFF) - 128)  // -128…127
+            withUnsafeBytes(of: value.littleEndian) { payload.append(contentsOf: $0) }
+        }
+        wav.append(payload)
         return wav
     }()
 

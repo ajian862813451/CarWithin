@@ -159,6 +159,28 @@ public struct ANTBMSCardConfiguration: Equatable, Sendable {
         background = backgroundRawValue.flatMap(Background.init(rawValue:)) ?? .standard
     }
 
+    /// Fields used for one frame. Old configurations may only have the single
+    /// "total capacity" switch enabled; when the device reports both values we
+    /// upgrade it to the combined "remaining/total" form instead of silently
+    /// dropping the current capacity the user used to see.
+    /// 旧配置里可能只勾了「总容量」；设备同时上报剩余容量时，升级为
+    /// 「当前/总容量」显示，避免卡片上只剩一个总容量、看不到当前电量。
+    public func displayFields(for reading: ANTBMSReading) -> [Field] {
+        let hasBoth = reading.available.contains("capacity") && reading.available.contains("remaining")
+        guard hasBoth, fields.contains(.capacity) else { return fields }
+        var result: [Field] = []
+        for field in fields {
+            if field == .capacity {
+                if !result.contains(.capacitySummary) { result.append(.capacitySummary) }
+            } else if field == .remaining, result.contains(.capacitySummary) {
+                continue
+            } else {
+                result.append(field)
+            }
+        }
+        return result
+    }
+
     /// Resolve a temporary render layout without changing the saved custom fields.
     public func resolving(recommendedFields: [Field]) -> Self {
         guard mode == .automatic, !recommendedFields.isEmpty else { return self }
@@ -186,7 +208,7 @@ public struct ANTBMSCardConfiguration: Equatable, Sendable {
     }
 
     public func lines(for reading: ANTBMSReading) -> [String] {
-        let tokens = fields.map { $0.text(reading) }
+        let tokens = displayFields(for: reading).map { $0.text(reading) }
         let split = tokens.count <= 3 ? tokens.count : (tokens.count + 1) / 2
         var lines = [reading.family.shortName + "  " + tokens.prefix(split).joined(separator: "  ")]
         if reading.hasAlarm { lines[0] += " · 告警" }

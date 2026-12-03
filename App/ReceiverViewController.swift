@@ -2344,13 +2344,21 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// ZEEHO_KEY: 冷启动后自动恢复意外中断的极核 AE6 投屏。
     /// 只在「上次意外中断 + 本机 CarPlay 模式 + 极核 AE6 输出 + 当前未运行」时动作。
     private func zeehoKeyResumeAfterColdStart() {
-        guard ZeehoColdStartResume.wasUnexpectedStop(),
+        let resume = ZeehoColdStartResume.state()
+        guard resume.expectedStreaming else { return }
+        let profile = outputMode.zeehoProfile.map { String(describing: $0) } ?? "无"
+        guard resume.age <= ZeehoColdStartResume.maximumAge,
               modeControl.selectedSegmentIndex == 1,
               outputMode.zeehoProfile == .zeeho62,
-              !running, !waitingForNetwork else { return }
+              !running, !waitingForNetwork else {
+            log(CWL("极核 AE6 冷启动未恢复：{1}；模式={2} 车型={3} 运行中={4} 等待网络={5}",
+                    [ZeehoColdStartResume.diagnosticLine(), String(modeControl.selectedSegmentIndex),
+                     profile, String(running), String(waitingForNetwork)]))
+            return
+        }
         // 标记只消费一次：无论这次能否成功启动，都先清掉，避免每次进前台反复重启。
         ZeehoColdStartResume.markStopped()
-        log(CWL("极核 AE6 上次为意外中断，冷启动自动恢复投屏"))
+        log(CWL("极核 AE6 上次为意外中断（{1}），冷启动自动恢复投屏", [ZeehoColdStartResume.diagnosticLine()]))
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
             guard let self, !self.running, self.modeControl.selectedSegmentIndex == 1 else { return }
             self.toggleReceiver()
