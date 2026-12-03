@@ -48,6 +48,8 @@ enum Zeeho62Legacy {
         }
 
         private final class Session: @unchecked Sendable {
+            /// ZEEHO_KEY: 每帧 autoreleasepool 的返回值，替代原来的 continue/break。
+            private enum FrameOutcome { case again, stop }
             let queue: DispatchQueue
             let onState: (String) -> Void
             let onLog: (String) -> Void
@@ -67,6 +69,9 @@ enum Zeeho62Legacy {
             private var parameters = VideoParameterSets(codec: .h264)
             private var waitingForIDR = true
             private var latest: CVPixelBuffer?
+            /// ZEEHO_KEY: 复用缩放/叠加用的像素缓冲，避免每帧新建 IOSurface。
+            private var framePool: CVPixelBufferPool?
+            private var framePoolSize: CGSize?
             private var bmsOverlay: CIImage?
             private var bmsConfiguration = ANTBMSCardConfiguration()
 
@@ -106,38 +111,46 @@ enum Zeeho62Legacy {
                         report("仪表已连接，等待 CarPlay 画面…")
                         var first = true
                         var nextFrame = ProcessInfo.processInfo.systemUptime
+                        // ZEEHO_KEY: 这个 while 跑在一个 GCD 后台 block 里，如果不在每帧套
+                        // autoreleasepool，整轮投屏期间产生的临时对象（CIImage、编码数据、
+                        // JSON/Data 等）都不会释放。实测跑 3~4 分钟虚拟内存涨到 3.3 GB，
+                        // 被 jetsam 以 per-process-limit 直接杀掉，表现就是投屏自己消失。
                         while active {
-                            try connection.checkHealth()
-                            let ready = queue.sync { latest != nil }
-                            if !ready { Thread.sleep(forTimeInterval: 0.05); continue }
-                            let remaining = nextFrame - ProcessInfo.processInfo.systemUptime
-                            if remaining > 0 { Thread.sleep(forTimeInterval: min(remaining, 0.04)); continue }
-                            try connection.waitForH264Request()
-                            nextFrame = ProcessInfo.processInfo.systemUptime + 1.0 / Double(ZeehoOutput.fps)
-                            guard active else { break }
-                            let result = queue.sync { () -> H264EncodedFrame? in
-                                guard active, let image = latest else { return nil }
-                                return encode(image, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: first)
-                            }
-                            guard let result else {
-                                // Preserve the pending pull request until an encodable frame is available.
-                                var recovered: H264EncodedFrame?
-                                for _ in 0..<20 where active && recovered == nil {
-                                    Thread.sleep(forTimeInterval: 0.05)
-                                    recovered = queue.sync {
-                                        guard let image = latest else { return nil }
-                                        return encode(image, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: true)
-                                    }
+                            let outcome: FrameOutcome = try autoreleasepool {
+                                try connection.checkHealth()
+                                let ready = queue.sync { latest != nil }
+                                if !ready { Thread.sleep(forTimeInterval: 0.05); return .again }
+                                let remaining = nextFrame - ProcessInfo.processInfo.systemUptime
+                                if remaining > 0 { Thread.sleep(forTimeInterval: min(remaining, 0.04)); return .again }
+                                try connection.waitForH264Request()
+                                nextFrame = ProcessInfo.processInfo.systemUptime + 1.0 / Double(ZeehoOutput.fps)
+                                guard active else { return .stop }
+                                let result = queue.sync { () -> H264EncodedFrame? in
+                                    guard active, let image = latest else { return nil }
+                                    return encode(image, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: first)
                                 }
-                                guard let recovered else { throw TailingError.timeout("等待 H.264 编码画面") }
-                                try connection.sendH264(recovered.data)
+                                guard let result else {
+                                    // Preserve the pending pull request until an encodable frame is available.
+                                    var recovered: H264EncodedFrame?
+                                    for _ in 0..<20 where active && recovered == nil {
+                                        Thread.sleep(forTimeInterval: 0.05)
+                                        recovered = queue.sync {
+                                            guard let image = latest else { return nil }
+                                            return encode(image, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: true)
+                                        }
+                                    }
+                                    guard let recovered else { throw TailingError.timeout("等待 H.264 编码画面") }
+                                    try connection.sendH264(recovered.data)
+                                    first = false
+                                    report("正在投屏 · \(connection.outputDimensions.width)×\(connection.outputDimensions.height) · H.264")
+                                    return .again
+                                }
+                                try connection.sendH264(result.data)
                                 first = false
                                 report("正在投屏 · \(connection.outputDimensions.width)×\(connection.outputDimensions.height) · H.264")
-                                continue
+                                return .again
                             }
-                            try connection.sendH264(result.data)
-                            first = false
-                            report("正在投屏 · \(connection.outputDimensions.width)×\(connection.outputDimensions.height) · H.264")
+                            if outcome == .stop { break }
                         }
                     } catch {
                         if active {
@@ -259,10 +272,11 @@ enum Zeeho62Legacy {
             private func fittedImage(_ image: CVPixelBuffer) throws -> CVPixelBuffer {
                 let width = connection.outputDimensions.width, height = connection.outputDimensions.height
                 if bmsOverlay == nil, CVPixelBufferGetWidth(image) == width, CVPixelBufferGetHeight(image) == height { return image }
-                var buffer: CVPixelBuffer?
-                let status = CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA,
-                                                 [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &buffer)
-                guard status == kCVReturnSuccess, let buffer else { throw ConfigurationError("无法分配极核缩放画面（\(status)）") }
+                // ZEEHO_KEY: 原来每帧 CVPixelBufferCreate 一块新的 IOSurface（1024×484×4 ≈ 2 MB）。
+                // 编码器在锁屏/后台会偶发不回调（-12903），这些 buffer 就再也回不来，
+                // 几分钟内虚拟内存涨到 3.3 GB 被 jetsam 杀掉。改成从固定 pool 取，
+                // 编码完成后自动回收复用，不再无限增长。
+                let buffer = try reusableBuffer(width: width, height: height)
                 let source = CIImage(cvPixelBuffer: image)
                 let scale = min(CGFloat(width) / source.extent.width, CGFloat(height) / source.extent.height)
                 let scaled = source.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
@@ -273,6 +287,33 @@ enum Zeeho62Legacy {
                 compositor.render(BMSVideoCompositor.composite(bmsOverlay, configuration: bmsConfiguration,
                               over: positioned.composited(over: CIImage(color: .black)).cropped(to: bounds), in: bounds),
                                   to: buffer, bounds: bounds, colorSpace: CGColorSpaceCreateDeviceRGB())
+                return buffer
+            }
+
+            private func reusableBuffer(width: Int, height: Int) throws -> CVPixelBuffer {
+                if framePool == nil || framePoolSize != CGSize(width: width, height: height) {
+                    var created: CVPixelBufferPool?
+                    let attributes: [CFString: Any] = [
+                        kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
+                        kCVPixelBufferWidthKey: width,
+                        kCVPixelBufferHeightKey: height,
+                        kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary
+                    ]
+                    let auxiliary: [CFString: Any] = [kCVPixelBufferPoolMinimumBufferCountKey: 8]
+                    CVPixelBufferPoolCreate(kCFAllocatorDefault, auxiliary as CFDictionary, attributes as CFDictionary, &created)
+                    framePool = created
+                    framePoolSize = CGSize(width: width, height: height)
+                }
+                if let framePool {
+                    var buffer: CVPixelBuffer?
+                    let status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, framePool, &buffer)
+                    if status == kCVReturnSuccess, let buffer { return buffer }
+                }
+                // 池子不可用时退回单次分配，保证画面不中断。
+                var buffer: CVPixelBuffer?
+                let status = CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA,
+                                                 [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &buffer)
+                guard status == kCVReturnSuccess, let buffer else { throw ConfigurationError("无法分配极核缩放画面（\(status)）") }
                 return buffer
             }
 
