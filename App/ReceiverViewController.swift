@@ -316,6 +316,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var inlineVideoConstraints: [NSLayoutConstraint] = []
     private lazy var pictureInPicture = CarPlayPictureInPicture(surface: videoSurface)
     private let keepAlive = BackgroundKeepAlive()
+    /// ZEEHO_KEY: 长时间投屏时监控内存，逼近 jetsam 上限前重建会话。
+    private let zeehoMemoryWatchdog = ZeehoMemoryWatchdog()
     private let keepAliveSwitch = UISwitch()
     private let headUnitOutput = ChoiceMenu(items: HeadUnitOutput.menuOrder.map(\.title), wrapsTitle: true)
     private enum HeadUnitOutput: Int {
@@ -933,6 +935,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
         }
         keepAlive.onLog = { [weak self] in self?.log($0) }
+        // ZEEHO_KEY: 内存看门狗——长时间投屏时虚拟内存会一路涨到 jetsam 上限，
+        // 逼近上限前重建一次会话，避免系统直接杀进程导致投屏自己消失。
+        zeehoMemoryWatchdog.onLog = { [weak self] in self?.log($0) }
+        zeehoMemoryWatchdog.onPressure = { [weak self] reason in
+            guard let self, self.running, self.modeControl.selectedSegmentIndex == 1 else { return }
+            self.restartCarPlay(reason: reason)
+        }
+        // 每分钟刷新一次「仍在投屏」时间戳：否则投屏一小时后被杀，冷启动会因时间太旧而拒绝恢复。
+        zeehoMemoryWatchdog.onHeartbeat = { ZeehoColdStartResume.markStreaming() }
         pictureInPicture.onRestore = { [weak self] in
             self?.hideFullscreen()
         }
@@ -1903,6 +1914,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         running = true; modeControl.isEnabled = false; setEditing(false)
         // ZEEHO_KEY: 标记正在投屏，供冷启动时判断是否为意外中断。
         ZeehoColdStartResume.markStreaming()
+        // ZEEHO_KEY: 极核本机 CarPlay 才需要盯内存（长时间投屏会被 jetsam 杀）。
+        if modeControl.selectedSegmentIndex == 1, outputMode.zeehoProfile == .zeeho62 {
+            zeehoMemoryWatchdog.start()
+        }
         antBMS.recordingVehicleName = headUnitOutput.selectedTitle
         antBMS.setReceiving(true)
         startButton.setTitle(CWL("停止接收"), for: .normal)
@@ -2045,6 +2060,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private func stop(keepVehicleNavigation: Bool = false) {
         if !keepVehicleNavigation { stopVehicleProjection() }
+        zeehoMemoryWatchdog.stop()
         instrumentAutoStartGeneration = UUID()
         instrumentAutoStartSuppressed = instrumentAutoStartEndpoint()?.key
         if !keepVehicleNavigation {
