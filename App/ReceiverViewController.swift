@@ -318,6 +318,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let keepAlive = BackgroundKeepAlive()
     /// ZEEHO_KEY: 长时间投屏时监控内存，逼近 jetsam 上限前重建会话。
     private let zeehoMemoryWatchdog = ZeehoMemoryWatchdog()
+    /// ZEEHO_KEY: 按键恢复的自动重试状态（仪表按键后会短暂拒绝新会话）。
+    private var zeehoKeyRestoreActive = false
+    private var zeehoKeyRestoreAttempt = 0
     private let keepAliveSwitch = UISwitch()
     private let headUnitOutput = ChoiceMenu(items: HeadUnitOutput.menuOrder.map(\.title), wrapsTitle: true)
     private enum HeadUnitOutput: Int {
@@ -947,11 +950,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         pictureInPicture.onRestore = { [weak self] in
             self?.hideFullscreen()
         }
-        receiver.onFailure = { [weak self] in self?.stop() }
+        // ZEEHO_KEY: 按键恢复期间连接失败不直接放弃，交给重试流程。
+        receiver.onFailure = { [weak self] in
+            guard let self else { return }
+            let retrying = self.zeehoKeyRestoreActive && self.modeControl.selectedSegmentIndex == 1
+            self.stop()
+            if retrying { self.scheduleZeehoKeyRestoreRetry() }
+        }
         // ZEEHO_KEY: 极核车把按键后延迟自动恢复 CarPlay；只在本机 CarPlay 模式生效。
         ZeehoKeyAutoRestore.configure { [weak self] in
-            guard let self, self.running, self.modeControl.selectedSegmentIndex == 1 else { return }
-            self.restartCarPlay(reason: "车把按键临时切回原车机，自动恢复 CarPlay")
+            self?.zeehoKeyRestoreCarPlay()
         }
         bluetooth.onFailure = { [weak self] message in
             self?.stop()
@@ -1783,6 +1791,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if running || waitingForNetwork {
             ZeehoKeyAutoRestore.cancel()
             ZeehoColdStartResume.markStopped()
+            // ZEEHO_KEY: 用户手动停止后不再自动重试按键恢复。
+            zeehoKeyRestoreActive = false
+            zeehoKeyRestoreAttempt = 0
             stop()
             return
         }
@@ -2381,7 +2392,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
     }
 
-    private func restartCarPlay(reason: String, forPerformance: Bool = false) {
+    private func restartCarPlay(reason: String, forPerformance: Bool = false, delay: TimeInterval = 1.5) {
         guard running, modeControl.selectedSegmentIndex == 1 else { return }
         if forPerformance {
             guard autoRestarts < 2 else { return }
@@ -2391,13 +2402,74 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let keepScreen = reportedScreen, keepViewer = primaryViewer, level = lightLevel, count = autoRestarts
         stop()
         statusLabel.text = CWL("正在按新的画面设置重启 CarPlay…")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, !self.running else { return }
             self.reportedScreen = keepScreen; self.primaryViewer = keepViewer
             self.lightLevel = level; self.autoRestarts = count
             self.restartingAutomatically = true
             self.toggleReceiver()
             self.restartingAutomatically = false
+        }
+    }
+
+    // MARK: - ZEEHO_KEY 按键恢复
+
+    /// ZEEHO_KEY: 车把按键后重新建立投屏。
+    ///
+    /// 与普通「自动重启」的区别：仪表收到按键后会短暂退出投屏并拒绝新会话
+    /// （日志表现为「极核输出失败：仪表会话已关闭」），一次重启经常赶在仪表的
+    /// 退出窗口里失败，之后 App 就停在那儿再也回不来。这里改成：先停干净、
+    /// 等久一点再连，失败自动重试几次，并且允许从「已停止」状态直接重新启动。
+    private func zeehoKeyRestoreCarPlay() {
+        guard modeControl.selectedSegmentIndex == 1 else { return }
+        zeehoKeyRestoreActive = true
+        zeehoKeyRestoreAttempt = 0
+        log(CWL("极核按键恢复：重新建立投屏"))
+        runZeehoKeyRestoreAttempt()
+    }
+
+    private func runZeehoKeyRestoreAttempt() {
+        guard zeehoKeyRestoreActive, modeControl.selectedSegmentIndex == 1 else { return }
+        zeehoKeyRestoreAttempt += 1
+        let attempt = zeehoKeyRestoreAttempt
+        if running {
+            // 仪表侧还要处理「退出投屏」，比默认 1.5 秒多等一点，成功率更高。
+            restartCarPlay(reason: "车把按键临时切回原车机，自动恢复 CarPlay", delay: 2)
+        } else {
+            if waitingForNetwork { stop() }
+            toggleReceiver()
+        }
+        // 兜底：10 秒后仍未投起来就再试一次（最多 4 次）。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+            guard let self, self.zeehoKeyRestoreActive, self.zeehoKeyRestoreAttempt == attempt,
+                  !self.running, self.modeControl.selectedSegmentIndex == 1 else { return }
+            self.scheduleZeehoKeyRestoreRetry()
+        }
+        // 恢复成功后 20 秒关闭重试窗口，避免影响日常的失败处理。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
+            guard let self, self.zeehoKeyRestoreActive, self.running,
+                  self.zeehoKeyRestoreAttempt == attempt else { return }
+            self.zeehoKeyRestoreActive = false
+            self.zeehoKeyRestoreAttempt = 0
+            self.log(CWL("极核按键恢复完成"))
+        }
+    }
+
+    private func scheduleZeehoKeyRestoreRetry() {
+        guard zeehoKeyRestoreActive, modeControl.selectedSegmentIndex == 1 else { return }
+        guard zeehoKeyRestoreAttempt < 4 else {
+            zeehoKeyRestoreActive = false
+            zeehoKeyRestoreAttempt = 0
+            log(CWL("极核按键恢复连续失败，停止自动重试"))
+            return
+        }
+        let attempt = zeehoKeyRestoreAttempt
+        log(CWL("极核按键恢复未成功，3 秒后第 {1} 次重试", [String(attempt)]))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self, self.zeehoKeyRestoreActive, !self.running,
+                  self.modeControl.selectedSegmentIndex == 1,
+                  self.zeehoKeyRestoreAttempt == attempt else { return }
+            self.runZeehoKeyRestoreAttempt()
         }
     }
 
