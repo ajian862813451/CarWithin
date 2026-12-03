@@ -27,9 +27,11 @@ enum Zeeho62Legacy {
         deinit { stop() }
 
         func start(localAddress: String, targetAddress: String, phone: TailingPhoneInfo, onState: @escaping (String) -> Void,
-                   onLog: @escaping (String) -> Void, requestKeyframe: @escaping () -> Void) {
+                   onLog: @escaping (String) -> Void, requestKeyframe: @escaping () -> Void,
+                   onFailure: ((String) -> Void)? = nil) {
             stop()
-            let next = Session(queue: queue, localAddress: localAddress, targetAddress: targetAddress, phone: phone, onState: onState, onLog: onLog, requestKeyframe: requestKeyframe)
+            let next = Session(queue: queue, localAddress: localAddress, targetAddress: targetAddress, phone: phone, onState: onState, onLog: onLog, requestKeyframe: requestKeyframe,
+                               onFailure: onFailure)
             session = next
             queue.sync { next.setBMSOverlay(bmsImage, configuration: bmsConfiguration) }
             next.start()
@@ -54,6 +56,8 @@ enum Zeeho62Legacy {
             let onState: (String) -> Void
             let onLog: (String) -> Void
             let requestKeyframe: () -> Void
+            /// ZEEHO_KEY: 极核通道彻底失败时通知上层（用于按键恢复的重试判断）。
+            let onFailure: ((String) -> Void)?
             private let lock = NSLock()
             private var cancelled = false
             private var acceptingFrames = true
@@ -93,13 +97,14 @@ enum Zeeho62Legacy {
             private var status = ""
 
             init(queue: DispatchQueue, localAddress: String, targetAddress: String, phone: TailingPhoneInfo, onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
-                 requestKeyframe: @escaping () -> Void) {
+                 requestKeyframe: @escaping () -> Void, onFailure: ((String) -> Void)? = nil) {
                 self.queue = queue
                 self.connection = TailingConnection(localIP: localAddress, targetIP: targetAddress,
                     profile: .zeeho62, phone: phone, log: onLog)
                 self.onState = onState
                 self.onLog = onLog
                 self.requestKeyframe = requestKeyframe
+                self.onFailure = onFailure
             }
 
             func start() {
@@ -156,6 +161,7 @@ enum Zeeho62Legacy {
                         if active {
                             onLog("极核输出失败：\(error.localizedDescription)")
                             report("极核连接失败：\(error.localizedDescription)")
+                            onFailure?(error.localizedDescription)
                         }
                     }
                     connection.close()

@@ -957,6 +957,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self.stop()
             if retrying { self.scheduleZeehoKeyRestoreRetry() }
         }
+        // ZEEHO_KEY: 极核通道失败（仪表在按键后关闭会话）时，若正在恢复就继续重试。
+        receiver.onZeehoFailure = { [weak self] message in
+            guard let self, self.zeehoKeyRestoreActive, self.modeControl.selectedSegmentIndex == 1 else { return }
+            self.log(CWL("极核通道断开（{1}），准备重新连接", [String(describing: message)]))
+            self.stop()
+            self.scheduleZeehoKeyRestoreRetry()
+        }
         // ZEEHO_KEY: 极核车把按键后延迟自动恢复 CarPlay；只在本机 CarPlay 模式生效。
         ZeehoKeyAutoRestore.configure { [weak self] in
             self?.zeehoKeyRestoreCarPlay()
