@@ -27,6 +27,7 @@ final class ZeehoAutoReconnect {
 
     private var workItem: DispatchWorkItem?
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+    private var foregroundObserver: NSObjectProtocol?
     private var attempt = 0
     private var active = false
     /// 由 VC 注入：执行一次重连（在该方法里完成 stop + toggleReceiver）。
@@ -43,8 +44,12 @@ final class ZeehoAutoReconnect {
         attempt = 0
         onLog?("极核自动重连：开始守护（\(reason)，App \(UIApplication.shared.applicationState == .active ? "前台" : "后台")）")
         // 从后台恢复前台时立刻补一次，避免后台任务到期后干等到下一次退避。
-        NotificationCenter.default.addObserver(self, selector: #selector(enterForeground),
-                                               name: UIApplication.didBecomeActiveNotification, object: nil)
+        if foregroundObserver == nil {
+            foregroundObserver = NotificationCenter.default.addObserver(
+                forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.enterForeground()
+            }
+        }
     }
 
     /// 连接失败时调用：安排下一次重连。未 arm 时不会动作。
@@ -64,7 +69,7 @@ final class ZeehoAutoReconnect {
         workItem?.cancel()
         workItem = nil
         endBackgroundTask()
-        NotificationCenter.default.removeObserver(self, name: UIApplication.didBecomeActiveNotification, object: nil)
+        clearForegroundObserver()
         onLog?("极核自动重连：已恢复，结束守护")
     }
 
@@ -75,12 +80,12 @@ final class ZeehoAutoReconnect {
         workItem?.cancel()
         workItem = nil
         endBackgroundTask()
-        NotificationCenter.default.removeObserver(self, name: UIApplication.didBecomeActiveNotification, object: nil)
+        clearForegroundObserver()
     }
 
     var isActive: Bool { active }
 
-    @objc private func enterForeground() {
+    private func enterForeground() {
         guard active else { return }
         // 回到前台：取消挂起的延迟任务，立刻重连一次（attempt 保留，退避节奏不乱）。
         workItem?.cancel()
@@ -123,5 +128,11 @@ final class ZeehoAutoReconnect {
         guard backgroundTask != .invalid else { return }
         UIApplication.shared.endBackgroundTask(backgroundTask)
         backgroundTask = .invalid
+    }
+
+    private func clearForegroundObserver() {
+        guard let foregroundObserver else { return }
+        NotificationCenter.default.removeObserver(foregroundObserver)
+        self.foregroundObserver = nil
     }
 }
