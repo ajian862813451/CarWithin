@@ -321,6 +321,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// ZEEHO_KEY: 按键恢复的自动重试状态（仪表按键后会短暂拒绝新会话）。
     private var zeehoKeyRestoreActive = false
     private var zeehoKeyRestoreAttempt = 0
+    /// ZEEHO_KEY: 车机重启/断流后的自动重连守护（无限重试，手动停止除外）。
+    private let zeehoAutoReconnect = ZeehoAutoReconnect()
     private let keepAliveSwitch = UISwitch()
     private let headUnitOutput = ChoiceMenu(items: HeadUnitOutput.menuOrder.map(\.title), wrapsTitle: true)
     private enum HeadUnitOutput: Int {
@@ -950,19 +952,42 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         pictureInPicture.onRestore = { [weak self] in
             self?.hideFullscreen()
         }
-        // ZEEHO_KEY: 按键恢复期间连接失败不直接放弃，交给重试流程。
+        // ZEEHO_KEY: 连接失败处理。
+        // - 按键恢复窗口内：走原来的按键恢复重试（次数有限）。
+        // - AE6 本机 CarPlay 模式下其它失败（车机重启/断流）：交给自动重连守护无限重试。
         receiver.onFailure = { [weak self] in
             guard let self else { return }
-            let retrying = self.zeehoKeyRestoreActive && self.modeControl.selectedSegmentIndex == 1
+            let isAE6Local = self.modeControl.selectedSegmentIndex == 1 && self.outputMode.zeehoProfile == .zeeho62
+            let retrying = self.zeehoKeyRestoreActive && isAE6Local
             self.stop()
-            if retrying { self.scheduleZeehoKeyRestoreRetry() }
+            if retrying {
+                self.scheduleZeehoKeyRestoreRetry()
+            } else if isAE6Local {
+                self.zeehoAutoReconnect.arm(reason: "投屏连接失败")
+                self.zeehoAutoReconnect.failed(reason: "投屏连接失败")
+            }
         }
-        // ZEEHO_KEY: 极核通道失败（仪表在按键后关闭会话）时，若正在恢复就继续重试。
+        // ZEEHO_KEY: 极核通道失败（按键后关会话或车机重启主动断流）。
         receiver.onZeehoFailure = { [weak self] message in
-            guard let self, self.zeehoKeyRestoreActive, self.modeControl.selectedSegmentIndex == 1 else { return }
+            guard let self, self.modeControl.selectedSegmentIndex == 1,
+                  self.outputMode.zeehoProfile == .zeeho62 else { return }
             self.log(CWL("极核通道断开（{1}），准备重新连接", [String(describing: message)]))
+            let retrying = self.zeehoKeyRestoreActive
             self.stop()
-            self.scheduleZeehoKeyRestoreRetry()
+            if retrying {
+                self.scheduleZeehoKeyRestoreRetry()
+            } else {
+                self.zeehoAutoReconnect.arm(reason: "车机断开")
+                self.zeehoAutoReconnect.failed(reason: "车机断开（\(message)）")
+            }
+        }
+        // ZEEHO_KEY: 车机重启/断流后自动重连（无限重试，手动停止除外）。
+        zeehoAutoReconnect.onLog = { [weak self] in self?.log($0) }
+        zeehoAutoReconnect.onReconnect = { [weak self] in
+            guard let self, self.modeControl.selectedSegmentIndex == 1,
+                  self.outputMode.zeehoProfile == .zeeho62 else { return }
+            if self.running || self.waitingForNetwork { self.stop() }
+            self.toggleReceiver()
         }
         // ZEEHO_KEY: 极核车把按键后延迟自动恢复 CarPlay；只在本机 CarPlay 模式生效。
         ZeehoKeyAutoRestore.configure { [weak self] in
@@ -1798,9 +1823,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if running || waitingForNetwork {
             ZeehoKeyAutoRestore.cancel()
             ZeehoColdStartResume.markStopped()
-            // ZEEHO_KEY: 用户手动停止后不再自动重试按键恢复。
+            // ZEEHO_KEY: 用户手动停止是唯一例外——取消按键恢复和断线自动重连，不再自动连回。
             zeehoKeyRestoreActive = false
             zeehoKeyRestoreAttempt = 0
+            zeehoAutoReconnect.cancel()
             stop()
             return
         }
@@ -1932,6 +1958,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         running = true; modeControl.isEnabled = false; setEditing(false)
         // ZEEHO_KEY: 标记正在投屏，供冷启动时判断是否为意外中断。
         ZeehoColdStartResume.markStreaming()
+        // ZEEHO_KEY: 重新连上车机，结束自动重连守护（下一次断流会重新 arm）。
+        zeehoAutoReconnect.success()
         // ZEEHO_KEY: 极核本机 CarPlay 才需要盯内存（长时间投屏会被 jetsam 杀）。
         if modeControl.selectedSegmentIndex == 1, outputMode.zeehoProfile == .zeeho62 {
             zeehoMemoryWatchdog.start()
@@ -2198,6 +2226,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
     }
     @objc private func modeChanged() {
+        // ZEEHO_KEY: 切换连接模式时取消断线自动重连，避免在其它模式下误重连。
+        zeehoAutoReconnect.cancel()
         ensureInstrumentAutoStartTimer()
         if UIDevice.current.userInterfaceIdiom == .phone { modeControl.selectedSegmentIndex = 1 }
         UserDefaults.standard.set(modeControl.selectedSegmentIndex, forKey: "connectionMode")
