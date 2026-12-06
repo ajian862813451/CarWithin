@@ -1,0 +1,81 @@
+//  ZeehoAutoReconnect.swift
+//  CarWithin
+//
+//  ZEEHO_KEY: 极核 AE6 车机重启 / 断流后的自动重连守护。
+//
+//  设计目标：只要手机 App 处于「本机 CarPlay + 极核 AE6 输出」且用户没有手动停止，
+//  车机一侧重启、断流、会话关闭后都能自己连回来，不需要用户去点任何按钮。
+//
+//  与 ZeehoKeyAutoRestore 的区别：
+//  - ZeehoKeyAutoRestore 处理「车把按键临时切回原车机，5 秒后恢复」，有明确的次数上限。
+//  - 本类处理「车机自己重启/断流」，重连次数不设上限（车机重启可能要几十秒甚至几分钟），
+//    间隔逐步拉长到 30 秒封顶，避免疯狂重试耗电。
+//
+//  这个类只被 ReceiverViewController 在 AE6 模式下调用，其它车型完全不受影响。
+//  所有状态都在主队列访问（回调都从 VC 的主线程进来）。
+
+import Foundation
+
+final class ZeehoAutoReconnect {
+    /// 第 1 次重连的等待时间；之后按 2 → 4 → 8 → 15 → 30 秒递增，封顶 30 秒。
+    private let backoff: [TimeInterval] = [2, 4, 8, 15, 30]
+
+    private var workItem: DispatchWorkItem?
+    private var attempt = 0
+    private var active = false
+    /// 由 VC 注入：执行一次重连（在该方法里完成 stop + toggleReceiver）。
+    var onReconnect: (() -> Void)?
+    /// 诊断日志。
+    var onLog: ((String) -> Void)?
+
+    deinit { cancel() }
+
+    /// 开始守护：断线后会持续重连，直到 success() 或 cancel()。
+    func arm(reason: String) {
+        guard !active else { return }
+        active = true
+        attempt = 0
+        onLog?("极核自动重连：开始守护（\(reason)）")
+    }
+
+    /// 连接失败时调用：安排下一次重连。未 arm 时不会动作。
+    func failed(reason: String) {
+        guard active else { return }
+        let delay = backoff[min(attempt, backoff.count - 1)]
+        attempt += 1
+        onLog?("极核自动重连：\(reason)，\(Int(delay)) 秒后重试（第 \(attempt) 次）")
+        schedule(delay: delay)
+    }
+
+    /// 连接成功后调用：关闭守护（下一次断线会重新 arm）。
+    func success() {
+        guard active else { return }
+        active = false
+        attempt = 0
+        workItem?.cancel()
+        workItem = nil
+        onLog?("极核自动重连：已恢复，结束守护")
+    }
+
+    /// 用户手动停止 / 切换模式 / 非 AE6 时调用：彻底停止，不再重连。
+    func cancel() {
+        active = false
+        attempt = 0
+        workItem?.cancel()
+        workItem = nil
+    }
+
+    var isActive: Bool { active }
+
+    private func schedule(delay: TimeInterval) {
+        workItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, self.active else { return }
+            self.workItem = nil
+            self.onLog?("极核自动重连：正在重新连接车机…")
+            self.onReconnect?()
+        }
+        workItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+}
