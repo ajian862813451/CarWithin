@@ -45,7 +45,11 @@ final class ANTBMSClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelega
     private var channelAt: TimeInterval?
     private var lastValidAt: TimeInterval?
     private var retryDelay: TimeInterval = 2
-    private var disconnecting = Set<UUID>()
+    /// 发起 cancelPeripheralConnection 的时间戳。cancel 对「正在连接中」的对象常常不回 didDisconnect，
+    /// 旧版用 Set 永久记着这个 id，导致 connectRememberedOrScan 每次静默 return —— 断开后再也连不上。
+    private var disconnecting = [UUID: TimeInterval]()
+    /// 连接失败后置位：下次不再用 retrievePeripherals 的系统缓存对象，必须重新扫描拿新的 peripheral。
+    private var freshScanRequired = false
     private var access: BMSAccessStore.Access?
     private(set) var status = "未连接 BMS"
     private(set) var sample: ANTBMSSample?
@@ -251,7 +255,17 @@ final class ANTBMSClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelega
             scanRequested=true;beginScan()
             return
         }
-        guard !disconnecting.contains(id) else{scheduleReconnect();return}
+        // cancel 可能永远不回调 didDisconnect；超过 3 秒就强制放行，避免无限静默重试。
+        let now=ProcessInfo.processInfo.systemUptime
+        if let cancelledAt=disconnecting[id],now-cancelledAt>3 {disconnecting.removeValue(forKey:id)}
+        guard disconnecting[id]==nil else{scheduleReconnect();return}
+        // 板子重启后 UUID 不变但系统缓存里的 peripheral 已经失效：retrievePeripherals 只会
+        // 返回同一个死对象。失败后必须丢弃缓存重新扫描，让 didDiscover 交回新的对象。
+        if freshScanRequired {
+            discovered.removeValue(forKey:id)
+            scanRequested=true;beginScan()
+            return
+        }
         do {access=try BMSAccessStore.load(id)} catch {update(error.localizedDescription, phase: .needsAccess);return}
         if let target=discovered[id] ?? central.retrievePeripherals(withIdentifiers:[id]).first {
             central.stopScan();scanTimeout?.cancel();peripheral=target;target.delegate=self
@@ -292,6 +306,7 @@ final class ANTBMSClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelega
         } || item.identifier==selectedID
         guard relevant,!name.uppercased().hasPrefix("CJ01"),found[item.identifier] != nil || item.identifier==selectedID || found.count<100 else{return}
         discovered[item.identifier]=item
+        if item.identifier==selectedID {freshScanRequired=false}
         found[item.identifier]=Device(id:item.identifier,name:name,rssi:RSSI.intValue,family:family)
         let now=ProcessInfo.processInfo.systemUptime
         if let broadcast=BMSXiaohaAdvertisement.sample(name:advertisementData[CBAdvertisementDataLocalNameKey] as? String ?? "", deviceID:item.identifier,
@@ -312,8 +327,9 @@ final class ANTBMSClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelega
     func centralManager(_ central:CBCentralManager,didFailToConnect item:CBPeripheral,error:Error?) {disconnected(item,"BMS 连接失败")}
     func centralManager(_ central:CBCentralManager,didDisconnectPeripheral item:CBPeripheral,error:Error?) {disconnected(item,"BMS 已断开")}
     private func disconnected(_ item:CBPeripheral,_ reason:String) {
-        if disconnecting.remove(item.identifier) != nil {if enabled,peripheral==nil{scheduleReconnect()};return}
+        if disconnecting.removeValue(forKey:item.identifier) != nil {if enabled,peripheral==nil{scheduleReconnect()};return}
         guard item === peripheral else{return}
+        freshScanRequired=true
         clearConnection();guard enabled else{return};update(reason+"，等待重连", phase: .reconnecting);scheduleReconnect()
     }
     func peripheral(_ item:CBPeripheral,didDiscoverServices error:Error?) {
@@ -378,6 +394,10 @@ final class ANTBMSClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelega
     private func tick() {
         guard enabled else{return}
         let now=ProcessInfo.processInfo.systemUptime
+        if let item=peripheral,item.state == .disconnected {
+            failConnection("BMS 链路已失效，重新扫描")
+            return
+        }
         if parser.halted {
             let message = parser.error ?? "所选板型协议不兼容，请核对配置后重试"
             automaticReconnect = false
@@ -423,14 +443,20 @@ final class ANTBMSClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelega
             if writePending{return}
         }
     }
-    private func failConnection(_ message:String, phase: BMSConnectionPhase = .reconnecting){clearConnection();update(message, phase: phase);scheduleReconnect()}
+    private func failConnection(_ message:String, phase: BMSConnectionPhase = .reconnecting){
+        freshScanRequired=true
+        clearConnection()
+        // update() 对相同文案去重，连续失败时日志会断档，看起来像「卡死」。这里强制记一条。
+        if message==status {onLog?("BMS 重试：" + message)}
+        update(message, phase: phase);scheduleReconnect()
+    }
     private func clearConnection() {
         let previous=peripheral
         peripheral=nil;writer=nil;reader=nil;sample=nil;connectedAt=nil;channelAt=nil;lastValidAt=nil
         links=[];linkIndex = -1;remainingServices=0;writePending=false;sendQueue=[];access=nil
         parser=BMSReadOnlyProtocol(family:.ant)
         previous?.delegate=nil
-        if let previous,previous.state != .disconnected{disconnecting.insert(previous.identifier);central?.cancelPeripheralConnection(previous)}
+        if let previous,previous.state != .disconnected{disconnecting[previous.identifier]=ProcessInfo.processInfo.systemUptime;central?.cancelPeripheralConnection(previous)}
     }
     private func scheduleReconnect(){
         guard enabled,automaticReconnect,selectedID != nil,reconnectWork==nil,central?.state == .poweredOn else{return}
