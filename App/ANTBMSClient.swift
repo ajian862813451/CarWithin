@@ -35,6 +35,8 @@ final class ANTBMSClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelega
     private var timer: Timer?
     private var reconnectWork: DispatchWorkItem?
     private var scanTimeout: DispatchWorkItem?
+    /// ZEEHO_KEY: 后台 asyncAfter 会被冻结，重连定时器需要后台执行时间。
+    private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     private var enabled = false
     private var automaticReconnect = true
     private var scanRequested = false
@@ -134,6 +136,7 @@ final class ANTBMSClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelega
     func stop() {
         enabled=false;scanRequested=false;timer?.invalidate();timer=nil
         reconnectWork?.cancel();reconnectWork=nil;scanTimeout?.cancel();scanTimeout=nil
+        endBackgroundTask()
         central?.stopScan();pendingSelection=nil;lastReadingUptime=nil;clearConnection();update("未连接 BMS", phase: .idle)
     }
     func scan() {
@@ -381,6 +384,7 @@ final class ANTBMSClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelega
         let now=ProcessInfo.processInfo.systemUptime
         for reading in parser.append(data,now:now) {
             sample=ANTBMSSample(reading:reading,uptime:now);lastValidAt=now;lastReadingUptime=now;retryDelay=2
+            endBackgroundTask()
             update("\(selectedFamily.shortName) 实时数据已连接", phase: .receiving)
         }
         poll()
@@ -460,8 +464,24 @@ final class ANTBMSClient: NSObject, CBCentralManagerDelegate, CBPeripheralDelega
     }
     private func scheduleReconnect(){
         guard enabled,automaticReconnect,selectedID != nil,reconnectWork==nil,central?.state == .poweredOn else{return}
+        // ZEEHO_KEY: 锁屏后 App 在后台，asyncAfter 会被冻结；申请后台时间保证重试按时跑。
+        beginBackgroundTask()
         let retry=DispatchWorkItem{[weak self] in guard let self else{return};self.reconnectWork=nil;self.connectRememberedOrScan()}
         reconnectWork=retry;DispatchQueue.main.asyncAfter(deadline:.now()+retryDelay,execute:retry);retryDelay=min(30,retryDelay*2)
+    }
+
+    // MARK: - ZEEHO_KEY 后台重连保活
+    private func beginBackgroundTask() {
+        guard backgroundTask == .invalid else { return }
+        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "BMSReconnect") { [weak self] in
+            self?.endBackgroundTask()
+        }
+    }
+
+    private func endBackgroundTask() {
+        guard backgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTask)
+        backgroundTask = .invalid
     }
     private func update(_ message:String, phase: BMSConnectionPhase? = nil) {
         if let phase { self.phase = phase }
