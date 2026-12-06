@@ -25,6 +25,7 @@ enum ZeehoKeyAutoRestore {
     private static let lock = NSLock()
     private static var generation: UInt64 = 0
     private static var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+    private static var foregroundObserver: NSObjectProtocol?
 
     /// 由 VC 在安装回调时设置。设置新回调会同时取消任何挂起的恢复。
     static func configure(onRestore: @escaping () -> Void) {
@@ -35,8 +36,12 @@ enum ZeehoKeyAutoRestore {
         workItem = nil
         lock.unlock()
         // 回前台立刻补一次：后台任务到期后不至于干等到下次按键。
-        NotificationCenter.default.addObserver(self, selector: #selector(enterForeground),
-                                               name: UIApplication.didBecomeActiveNotification, object: nil)
+        if foregroundObserver == nil {
+            foregroundObserver = NotificationCenter.default.addObserver(
+                forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+                enterForeground()
+            }
+        }
     }
 
     /// 收到车把按键通知：安排一次延迟恢复。
@@ -70,7 +75,7 @@ enum ZeehoKeyAutoRestore {
         endBackgroundTask()
     }
 
-    @objc private static func enterForeground() {
+    private static func enterForeground() {
         lock.lock()
         guard workItem != nil, let action = onRestore else { lock.unlock(); return }
         workItem?.cancel()
