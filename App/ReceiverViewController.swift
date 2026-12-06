@@ -2060,7 +2060,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 try? await Task.sleep(nanoseconds: 500_000_000)
                 guard !Task.isCancelled, let self else { return }
                 let address = self.localCarPlayAddress
-                if let address, address == candidate, UIApplication.shared.applicationState == .active {
+                // ZEEHO_KEY: 车机重启/Wi-Fi 重连时手机通常在锁屏后台。旧版要求 App 在前台
+                // 才重试，导致后台永远卡在这里、车机起来了也不连回。去掉前台限制。
+                if let address, address == candidate {
                     self.waitingForNetwork = false
                     self.modeControl.isEnabled = true
                     self.setEditing(true)
@@ -2091,8 +2093,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 if address == nil { lostAddress = true }
                 if address != candidate { candidate = address; stableSamples = 0 }
                 stableSamples += 1
+                // ZEEHO_KEY: 后台也要能因 Wi-Fi 恢复而重连（见 waitForLocalNetwork 说明）。
                 guard let address, address != initialAddress || lostAddress, stableSamples >= 3,
-                      self.networkRestartCount < 2, UIApplication.shared.applicationState == .active else { continue }
+                      self.networkRestartCount < 2 else { continue }
                 self.networkRestartCount += 1
                 self.log(CWL("启动期间 Wi-Fi 已切换或恢复，使用当前地址重新连接 CarPlay"))
                 self.stop(keepVehicleNavigation: true)
