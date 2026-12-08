@@ -3,47 +3,55 @@
 //
 //  ZEEHO_KEY: 极核 AE6 车机重启 / 断流后的自动重连守护。
 //
-//  设计目标：只要手机 App 处于「本机 CarPlay + 极核 AE6 输出」且用户没有手动停止，
-//  车机一侧重启、断流、会话关闭后都能自己连回来，不需要用户去点任何按钮。
+//  设计目标：手机 App 处于「本机 CarPlay + 极核 AE6 输出」且用户没有手动停止时，
+//  车机重启/断流后自动连回；但**不能**在车机主动拒绝会话时无限重连
+//  （实车日志：车机每 10 秒发一次「仪表会话已关闭」，旧版无限重连形成 13 秒循环风暴）。
 //
-//  与 ZeehoKeyAutoRestore 的区别：
-//  - ZeehoKeyAutoRestore 处理「车把按键临时切回原车机，5 秒后恢复」，有明确的次数上限。
-//  - 本类处理「车机自己重启/断流」，重连次数不设上限（车机重启可能要几十秒甚至几分钟），
-//    间隔逐步拉长到 30 秒封顶，避免疯狂重试耗电。
+//  稳定期机制（核心防死循环）：
+//  - 连上后记录时间。若 30 秒内又断，视为「快速失败」，累计次数；
+//    快速失败累计 3 次 → 判定车机当前不接受会话，停止重连，等用户干预或下次投屏。
+//  - 若稳定投屏超过 30 秒后断线，视为正常断线（车机重启/锁屏恢复），
+//    重置计数并重新 arm，退避重连。
+//  - 这样既能应对真正的车机重启，又不会在车机持续关会话时疯狂重启。
 //
-//  后台执行：手机上锁屏后 App 在后台，GCD 的 asyncAfter 延迟任务会被系统冻结。
-//  因此每次安排重试时都申请 UIApplication backgroundTask，让系统给一段后台执行时间，
-//  这样延迟回调才能按时触发。切回前台时也会立刻尝试一次，避免干等。
+//  后台执行：锁屏后 App 在后台，GCD asyncAfter 会被冻结。
+//  每次安排重试都申请 backgroundTask，回前台也立刻补一次。
 //
-//  这个类只被 ReceiverViewController 在 AE6 模式下调用，其它车型完全不受影响。
-//  所有状态都在主队列访问（回调都从 VC 的主线程进来）。
+//  只被 ReceiverViewController 在 AE6 模式下调用，其它车型不受影响。
 
 import Foundation
 import UIKit
 
 final class ZeehoAutoReconnect {
-    /// 第 1 次重连的等待时间；之后按 2 → 4 → 8 → 15 → 30 秒递增，封顶 30 秒。
+    /// 重连退避：2 → 4 → 8 → 15 → 30 秒封顶。
     private let backoff: [TimeInterval] = [2, 4, 8, 15, 30]
+    /// 连上后存活不足这个时间就算「快速失败」（车机在拒绝会话）。
+    private let stableWindow: TimeInterval = 30
+    /// 快速失败累计到这个数就停手，避免无限循环。
+    private let maxQuickFailures = 3
 
     private var workItem: DispatchWorkItem?
+    private var stabilityWork: DispatchWorkItem?
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     private var foregroundObserver: NSObjectProtocol?
     private var attempt = 0
     private var active = false
-    /// 由 VC 注入：执行一次重连（在该方法里完成 stop + toggleReceiver）。
+    /// 上次连上的时间（用于判定稳定期）。
+    private var connectedAt: TimeInterval?
+    /// 连续快速失败次数（连上不足 stableWindow 就断）。
+    private var quickFailures = 0
+
     var onReconnect: (() -> Void)?
-    /// 诊断日志。
     var onLog: ((String) -> Void)?
 
     deinit { cancel() }
 
-    /// 开始守护：断线后会持续重连，直到 success() 或 cancel()。
+    /// 断线时调用：开始守护（若已在守护中则忽略）。
     func arm(reason: String) {
         guard !active else { return }
         active = true
         attempt = 0
         onLog?("极核自动重连：开始守护（\(reason)，App \(UIApplication.shared.applicationState == .active ? "前台" : "后台")）")
-        // 从后台恢复前台时立刻补一次，避免后台任务到期后干等到下一次退避。
         if foregroundObserver == nil {
             foregroundObserver = NotificationCenter.default.addObserver(
                 forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -52,33 +60,75 @@ final class ZeehoAutoReconnect {
         }
     }
 
-    /// 连接失败时调用：安排下一次重连。未 arm 时不会动作。
+    /// 连接失败时调用。判断是否快速失败、是否该停下。
     func failed(reason: String) {
         guard active else { return }
+
+        // 计算这次连接存活了多久（从上次 success 记的时间）。
+        stabilityWork?.cancel()
+        stabilityWork = nil
+        if let connectedAt {
+            let lived = ProcessInfo.processInfo.systemUptime - connectedAt
+            self.connectedAt = nil
+            if lived < stableWindow {
+                quickFailures += 1
+                onLog?("极核自动重连：连接仅维持 \(Int(lived)) 秒就断开（快速失败 \(quickFailures)/\(maxQuickFailures)）")
+                if quickFailures >= maxQuickFailures {
+                    onLog?("极核自动重连：车机连续拒绝会话，停止自动重连（避免循环重启）")
+                    cancel()
+                    return
+                }
+            } else {
+                // 稳定投屏过，正常断线，重置计数。
+                quickFailures = 0
+                onLog?("极核自动重连：稳定投屏 \(Int(lived)) 秒后断线，重置快速失败计数")
+            }
+        }
+
         let delay = backoff[min(attempt, backoff.count - 1)]
         attempt += 1
         onLog?("极核自动重连：\(reason)，\(Int(delay)) 秒后重试（第 \(attempt) 次）")
         schedule(delay: delay)
     }
 
-    /// 连接成功后调用：关闭守护（下一次断线会重新 arm）。
+    /// 连接发起成功时调用：记录时间进入稳定期观察（不立刻结束守护）。
     func success() {
         guard active else { return }
-        active = false
-        attempt = 0
+        connectedAt = ProcessInfo.processInfo.systemUptime
+        // 注意：这里不 cancel 守护。若 30 秒内又断，failed() 会识别为快速失败；
+        // 撑过 30 秒则下面的定时器调用 stable() 结束守护。
         workItem?.cancel()
         workItem = nil
         endBackgroundTask()
-        clearForegroundObserver()
-        onLog?("极核自动重连：已恢复，结束守护")
+        onLog?("极核自动重连：连接已发起，进入 30 秒稳定期观察")
+        stabilityWork?.cancel()
+        let watch = DispatchWorkItem { [weak self] in
+            guard let self, self.active, let at = self.connectedAt else { return }
+            guard ProcessInfo.processInfo.systemUptime - at >= self.stableWindow else { return }
+            self.onLog?("极核自动重连：稳定投屏超过 30 秒，结束守护")
+            self.cancel()
+        }
+        stabilityWork = watch
+        DispatchQueue.main.asyncAfter(deadline: .now() + stableWindow + 1, execute: watch)
     }
 
-    /// 用户手动停止 / 切换模式 / 非 AE6 时调用：彻底停止，不再重连。
+    /// 真正稳定投屏后调用（VC 在收到视频帧时触发），彻底结束守护。
+    func stable() {
+        guard active else { return }
+        onLog?("极核自动重连：画面已稳定，结束守护")
+        cancel()
+    }
+
+    /// 用户手动停止 / 切换模式 / 非 AE6 时调用：彻底停止。
     func cancel() {
         active = false
         attempt = 0
+        quickFailures = 0
+        connectedAt = nil
         workItem?.cancel()
         workItem = nil
+        stabilityWork?.cancel()
+        stabilityWork = nil
         endBackgroundTask()
         clearForegroundObserver()
     }
@@ -87,7 +137,6 @@ final class ZeehoAutoReconnect {
 
     private func enterForeground() {
         guard active else { return }
-        // 回到前台：取消挂起的延迟任务，立刻重连一次（attempt 保留，退避节奏不乱）。
         workItem?.cancel()
         workItem = nil
         onLog?("极核自动重连：App 回到前台，立即重试")
@@ -96,7 +145,6 @@ final class ZeehoAutoReconnect {
 
     private func schedule(delay: TimeInterval) {
         workItem?.cancel()
-        // 后台申请执行时间，否则 asyncAfter 会被冻结到回前台才跑。
         beginBackgroundTask()
         let item = DispatchWorkItem { [weak self] in
             guard let self, self.active else { return }
@@ -111,7 +159,6 @@ final class ZeehoAutoReconnect {
         guard active else { return }
         onLog?("极核自动重连：正在重新连接车机…")
         onReconnect?()
-        // 重连动作发起后先结束上一轮后台任务；若再次失败会重新申请。
         endBackgroundTask()
     }
 
