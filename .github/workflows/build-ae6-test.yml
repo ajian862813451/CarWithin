@@ -34,7 +34,12 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-latest
+    # Intel macOS 15 runner: arm64 `macos-latest` keeps losing the capacity
+    # lottery ("The job was not acquired by Runner of type hosted"), and its
+    # Xcode 26 also times out type-checking older upstream code.
+    # 用 Intel 的 macos-15 机器：arm64 的 macos-latest 抢不到容量，且 Xcode 26 会
+    # 对老代码报 type-check 超时。产物仍是 iPhone 用的 arm64 ipa。
+    runs-on: macos-15-intel
     steps:
       - name: Checkout ae6-test
         uses: actions/checkout@v4
