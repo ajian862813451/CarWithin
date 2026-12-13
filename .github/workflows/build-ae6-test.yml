@@ -34,7 +34,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - name: Checkout ae6-test
         uses: actions/checkout@v4
