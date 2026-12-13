@@ -363,6 +363,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var inlineVideoConstraints: [NSLayoutConstraint] = []
     private lazy var pictureInPicture = CarPlayPictureInPicture(surface: videoSurface)
     private let keepAlive = BackgroundKeepAlive()
+    /// ZEEHO_KEY: 内存看门狗——极核 AE6 长时间投屏防 jetsam。
+    private let zeehoMemoryWatchdog = ZeehoMemoryWatchdog()
     private let keepAliveSwitch = UISwitch()
     private let headUnitOutput = ChoiceMenu(items: HeadUnitOutput.menuOrder.map(\.title), wrapsTitle: true)
     private enum HeadUnitOutput: Int {
@@ -776,6 +778,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         if !running { modeChanged() }
+        // ZEEHO_KEY: 冷启动时若上次是意外中断且为极核 AE6 本机 CarPlay，自动恢复投屏。
+        zeehoKeyResumeAfterColdStart()
         runPendingProjectionCommand()
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
             self?.checkForUpdates(manual: false)
@@ -1314,6 +1318,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
         }
         keepAlive.onLog = { [weak self] in self?.log($0) }
+        // ZEEHO_KEY: 内存看门狗——逼近 jetsam 上限前重建会话，避免长时间投屏被系统杀掉。
+        zeehoMemoryWatchdog.onLog = { [weak self] in self?.log($0) }
+        zeehoMemoryWatchdog.onPressure = { [weak self] reason in
+            guard let self, self.running, self.modeControl.selectedSegmentIndex == 1 else { return }
+            self.restartCarPlay(reason: reason)
+        }
+        // 每分钟刷新「仍在投屏」时间戳：否则投屏一小时后被杀，冷启动会因时间太旧而拒绝恢复。
+        zeehoMemoryWatchdog.onHeartbeat = { ZeehoColdStartResume.markStreaming() }
         pictureInPicture.onRestore = { [weak self] in
             self?.hideFullscreen()
         }
@@ -2256,7 +2268,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     @objc private func toggleReceiver() {
-        if running || waitingForNetwork { stop(); return }
+        if running || waitingForNetwork {
+            // ZEEHO_KEY: 用户主动停止，清除冷启动恢复标记（唯一例外）。
+            ZeehoColdStartResume.markStopped()
+            stop(); return
+        }
         stopVogeTestPattern()
         let startupAt = ProcessInfo.processInfo.systemUptime
         if modeControl.selectedSegmentIndex == 1 {
@@ -2374,6 +2390,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             if keepAliveSwitch.isOn { keepAlive.start() }
             view.endEditing(true)
             running = true; modeControl.isEnabled = false; setEditing(false)
+            // ZEEHO_KEY: 标记正在投屏（冷启动恢复用），极核 AE6 时启动内存看门狗。
+            ZeehoColdStartResume.markStreaming()
+            if outputMode == .zeeho { zeehoMemoryWatchdog.start() }
             antBMS.recordingVehicleName = headUnitOutput.selectedTitle
             antBMS.setReceiving(true)
             startButton.setTitle(CWL("停止 CarPlay"), for: .normal)
@@ -2591,6 +2610,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                       preservingProjectionActivity: Bool = false, allowInstrumentAutoRestart: Bool = false) {
         if !preservingProjectionActivity { endProjectionActivity() }
         handlebarBluetooth.stop()
+        zeehoMemoryWatchdog.stop()
         if !keepVehicleNavigation { stopVehicleProjection() }
         instrumentAutoStartGeneration = UUID()
         instrumentAutoStartSuppressed = allowInstrumentAutoRestart ? nil : instrumentAutoStartEndpoint()?.key
@@ -2954,6 +2974,29 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         restartCarPlay(reason: reason, forPerformance: true)
     }
+    /// ZEEHO_KEY: 冷启动后自动恢复意外中断的极核 AE6 投屏。
+    /// 只在「上次意外中断 + 本机 CarPlay 模式 + 极核 6.2 寸输出 + 当前未运行」时动作。
+    private func zeehoKeyResumeAfterColdStart() {
+        let resume = ZeehoColdStartResume.state()
+        guard resume.expectedStreaming else { return }
+        let profile = outputMode.zeehoProfile.map { String(describing: $0) } ?? "无"
+        guard resume.age <= ZeehoColdStartResume.maximumAge,
+              modeControl.selectedSegmentIndex == 1,
+              outputMode == .zeeho,
+              !running, !waitingForNetwork else {
+            log(CWL("极核 AE6 冷启动未恢复：{1}；模式={2} 车型={3} 运行中={4} 等待网络={5}",
+                    [ZeehoColdStartResume.diagnosticLine(), String(modeControl.selectedSegmentIndex),
+                     profile, String(running), String(waitingForNetwork)]))
+            return
+        }
+        ZeehoColdStartResume.markStopped()
+        log(CWL("极核 AE6 上次为意外中断（{1}），冷启动自动恢复投屏", [ZeehoColdStartResume.diagnosticLine()]))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self, !self.running, self.modeControl.selectedSegmentIndex == 1 else { return }
+            self.toggleReceiver()
+        }
+    }
+
     private func restartCarPlay(reason: String, forPerformance: Bool = false, preservingBackgroundAudio: Bool = false, recoveringInstrument: NativeReceiver.ReconnectingInstrument? = nil) {
         guard running, modeControl.selectedSegmentIndex == 1 else { return }
         if forPerformance {
