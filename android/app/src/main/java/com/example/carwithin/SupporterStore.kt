@@ -48,6 +48,7 @@ internal val appContributors = listOf(
     SupportContributor("JerryFake", "张雪 820R 仪表适配与实车测试", "JerryFake"),
     SupportContributor("nfx3636245877-dotcom", "BMS 后台卡片渲染、ANT 回前台重连与实车反馈", "nfx3636245877-dotcom"),
     SupportContributor("kanen321", "春风 800MT-X 仪表适配、双通道保活、竖屏画幅与视频转码优化", "kanen321"),
+    SupportContributor("flymess", "Android 无极 250RR 仪表 PXC 协议适配投稿", "flymess"),
     SupportContributor("silas-zones", "无极 250RR 仪表适配及实车测试图案验证", "silas-zones"),
     SupportContributor("FANpingan", "Android 荣耀 CarLife 转换盒连接修复", "FANpingan"),
     SupportContributor("Yont502", "极核 AE3／AE3i 五寸档位与协议验证", "Yont502"),
@@ -58,6 +59,8 @@ internal val appContributors = listOf(
     SupportContributor("gengetsurin-hub", "Android 凯越 625X 实车测试与 20 FPS 档位调整", "gengetsurin-hub"),
     SupportContributor("wxj612", "赛科龙 RT250 适配、Android 转码与 OPPO 音频路由参考", "wxj612"),
     SupportContributor("大肥鱼", "赛科龙 RC401 双控制通道与保活适配参考", "148569suanni"),
+    SupportContributor("Tudou-Burger", "Android 无极 SR250GT 二代 Pro 实车验证、协议与断线恢复参考", "Tudou-Burger"),
+    SupportContributor("majinyi913-hub", "Android 张雪 500RR 双年款适配参考与 26 款实车反馈", "majinyi913-hub"),
     SupportContributor("rou1-rou", "Android 钱江赛 550ES 实验档适配与实车测试", "rou1-rou"),
 )
 

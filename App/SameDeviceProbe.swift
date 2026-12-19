@@ -17,6 +17,7 @@ final class SameDeviceProbe {
     private var configuration: ReceiverConfiguration?
     private var messageBytes = Data()
     private var requested = false
+    private var milestone: CarPlayMediaSession.StartupMilestone?
     private var controlVerified = false
     private var receivedVideo = false
     private var expectsLocalControl = true
@@ -55,10 +56,23 @@ final class SameDeviceProbe {
                 if !self.requested && !self.controlVerified {
                     self.finish(CWL("配件识别已完成，iPhone 尚未允许启动 CarPlay。"))
                 } else if self.expectsLocalControl && !self.controlVerified {
-                    self.finish(CWL("CarPlay 控制连接尚未通过验证，请检查 Wi-Fi 后重试。"))
+                    if configuration.usesLocalIOS16Compatibility && self.milestone == nil {
+                        self.finish(CWL("已请求启动 CarPlay，45 秒内未收到控制连接。请检查 Wi-Fi 后重试。"))
+                    } else {
+                        self.finish(CWL("CarPlay 控制连接尚未通过验证，请检查 Wi-Fi 后重试。"))
+                    }
                 } else if self.expectsLocalControl {
                     if #available(iOS 17, *) { return }
-                    self.finish(CWL("CarPlay 控制连接已通过验证，但 45 秒内未收到首帧。"))
+                    switch self.milestone {
+                    case .record:
+                        self.finish(CWL("CarPlay 已开始会话，但 45 秒内未请求视频流。"))
+                    case .screenSetup:
+                        self.finish(CWL("CarPlay 已请求视频流，但 45 秒内未连接视频通道。"))
+                    case .videoTCP:
+                        self.finish(CWL("CarPlay 视频通道已连接，但 45 秒内未收到首个关键帧。"))
+                    default:
+                        self.finish(CWL("CarPlay 控制连接已通过验证，但 45 秒内未收到首帧。"))
+                    }
                 }
             }
         } catch { finish(CWL("本机传输失败：{1}", [String(describing: error.localizedDescription)])) }
@@ -67,6 +81,12 @@ final class SameDeviceProbe {
         active = false; generation = UUID(); transport.stop(); transport.onData = nil; parser = IAP2Parser()
         identity = nil; configuration = nil; messageBytes = Data(); sequence = 0x10; acknowledgement = 0
         session = 1; lastPayloadSequence = nil; linked = false; authenticated = false; identified = false; requested = false; controlVerified = false; receivedVideo = false
+        milestone = nil
+    }
+    func noteStartupMilestone(_ next: CarPlayMediaSession.StartupMilestone) {
+        guard active, expectsLocalControl, !receivedVideo,
+              next.rawValue > (milestone?.rawValue ?? -1) else { return }
+        milestone = next
     }
     func didVerifyControl() {
         guard active, !controlVerified else { return }

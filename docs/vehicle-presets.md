@@ -55,6 +55,7 @@ python3 -m json.tool mybrand.model.cwprofile
 | `experimental` | 布尔 | 否 | `true` 自动附加「（实验）」后缀，`false` 移除该后缀；省略时保留 `name` 原文。 |
 | `updateRepository` | 字符串 | 否 | 形如 `https://github.com/owner/repo` 的公开仓库地址（无尾部路径或斜杠）。用于让本地文件导入的预设后续也能通过该仓库检查更新。 |
 | `protocolRules` | 对象 | 按引擎 | `declared-jpeg-v1` 必填；其他引擎必须省略。 |
+| `wifi` | 对象 | 否 | 仅用于声明式仪表热点，见配网扩展。 |
 
 ### 2. 分组预设包
 
@@ -68,6 +69,49 @@ python3 -m json.tool mybrand.model.cwprofile
 | `profiles` | 数组 | 是 | 包含 `1–30` 个完整的单档预设对象；各子档 `id` 互不重复且全局唯一，各自独立维护 `revision`。 |
 
 ---
+
+### 3. 仪表热点配网扩展（可选）
+
+保留单档和分组的 `schemaVersion: 1`。将 `wifi` 放在单档内，与 `engine` 同级。分组时每个子档各自声明，包根不继承。仅限 `declared-jpeg-v1`。没有该字段时，仍可在系统连接后选择当前热点。现有 iOS 解码器忽略这个可选字段，保留原有投屏流程，重新保存时可能丢弃扩展。跨端发布请保留原始文件，控制在 32 KiB 内，分组最多 24 档，端口使用 1024–65535。
+
+[可导入的模拟仪表示例](../Examples/VehiclePresets/example.wifi-panel.cwprofile)中的名称和密码仅供模拟测试。
+
+```json
+{
+  "version": 1,
+  "ssidPrefix": "DemoPanel-",
+  "qr": true,
+  "configurations": [
+    {
+      "label": "模拟仪表 A",
+      "ssid": "DemoPanel-A",
+      "password": "demo-only-01"
+    },
+    {
+      "label": "模拟仪表 B",
+      "ssid": "DemoPanel-B",
+      "bssid": "02:11:22:33:44:55",
+      "password": "demo-only-02"
+    }
+  ]
+}
+```
+
+| 字段 | 约束 |
+| --- | --- |
+| `version` | 整数 1。 |
+| `ssidPrefix` | 1–32 个 UTF-8 字节，区分大小写，用于排序和筛选配置。前缀不代表已验证设备身份。 |
+| `qr` | 可选布尔值，默认关闭。仪表能提供配网二维码时开启，可用相机、图片或文本解析。 |
+| `passwordHint` | 可选字符串，1–120 个 UTF-8 字节，不含控制字符。展示给用户看的密码说明文案（如 `"一到八"` 或 `"见仪表屏幕提示"`）。 |
+| `defaultPassword` | 可选字符串，8–63 个可打印 ASCII 字符（WPA2 口令格式）。首选预设密码（如 `"12345678"`），会排在快捷填入列表首位。 |
+| `defaultPasswords` | 可选字符串数组，最多 6 个互不重复的 8–63 位 WPA2 口令（如 `["12345678", "88888888"]`），用于在连接弹窗中提供多个预设密码一键填入切换；与 `defaultPassword` 合并去重。 |
+| `autoFillPassword` | 可选布尔值，默认 `false`。设为 `true` 时（需至少提供一个可用预设密码），打开热点连接弹窗会自动将首个预设密码填入密码框，仍由用户手动点击确认连接。 |
+| `configurations` | 可省略，最多 4 个已知 WPA2 个人版配置。每项的 `label` 唯一，最长 60 个 UTF-8 字节。`password` 为 8–63 个可打印 ASCII 字符。 |
+| `ssid`、`bssid` | 配置项内可选。完整 SSID 必须以声明前缀开头。BSSID 为冒号分隔的六段十六进制。提供两项时必须同时匹配。 |
+
+Android 扫描 AP 后，对匹配 `ssidPrefix` 的热点可弹出连接框：用户输入密码（可参考 `passwordHint` 提示）或选择显式已知配置后，在 Android 10 及以上可通过 `WifiNetworkSpecifier` 发起应用内局部旁路 Wi-Fi 连接（需在系统弹窗中允许，不切换手机默认上网网络）；也可选择保存到系统 Wi-Fi（Android 11+）或打开系统 Wi-Fi 手动连接后返回应用点「使用当前热点」。不要将蓝牙 MAC 当成 Wi-Fi BSSID。配置不会自动轮试，也不支持脚本或密码推导表达式。
+
+**发布前检查**　文件中的固定密码是明文，导入后也随预设保存。公开示例只能使用模拟数据。私人密码和真实设备标识不要放进公共仓库、发布附件或截图，建议采用 `qr` 或系统已保存网络。
 
 ## 支持的协议引擎
 

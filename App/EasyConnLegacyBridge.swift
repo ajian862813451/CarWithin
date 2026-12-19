@@ -11,6 +11,7 @@ final class EasyConnLegacyBridge: VideoFrameSource, @unchecked Sendable {
     private let targetIP: String
     private let port: UInt16
     private let phone: TailingPhoneInfo
+    private let captureSize: (width: Int, height: Int)?
     private let log: (String) -> Void
     private var link: EasyConnLink?
     private var eventTask: Task<Void, Never>?
@@ -26,9 +27,11 @@ final class EasyConnLegacyBridge: VideoFrameSource, @unchecked Sendable {
     private var stateText = "未启动"
 
     init(localIP: String, targetIP: String, port: UInt16, phone: TailingPhoneInfo, profile: BikeProfileID = .legacy,
+         captureSize: (width: Int, height: Int)? = nil,
          log: @escaping (String) -> Void) {
         self.localIP = localIP; self.targetIP = targetIP; self.port = port
         self.phone = phone; self.profile = profile; self.log = log
+        self.captureSize = captureSize
     }
 
     var mediaSize: PxcConnection.MediaSize {
@@ -63,7 +66,18 @@ final class EasyConnLegacyBridge: VideoFrameSource, @unchecked Sendable {
             EncoderParameters(bitrate: 6_000_000, frameRate: 30, keyframeIntervalSeconds: 1,
                               forceBaseline: true, repeatLastFrameAfter: 0.35)
         }
-        let config = LinkConfiguration(profileOverride: profile,
+        let initialCanvas = captureSize.map { size in
+            VideoCanvas(width: size.width, height: size.height)
+        }
+        if let captureSize {
+            options.captureCanvas = { requested in
+                var canvas = requested
+                canvas.width = captureSize.width
+                canvas.height = captureSize.height
+                return canvas
+            }
+        }
+        let config = LinkConfiguration(profileOverride: profile, learnedCanvas: initialCanvas,
             phone: PhoneIdentity(phoneUUID: UUID().uuidString.lowercased(), phoneBrand: "Apple", phoneModel: phone.model,
                                  phoneOsVersion: "35", bluetoothName: "CarWithin"),
             localHost: localIP, dashHost: targetIP, maxReconnectAttempts: 0, framePullTimeout: 3)

@@ -544,6 +544,7 @@ final class LinkSession: @unchecked Sendable {
                                           framePullTimeout: config.framePullTimeout, tag: tag,
                                           resynchronizeOnStartH264: options.resynchronizeOnStartH264,
                                           encoderParameters: options.encoderParameters,
+                                          captureCanvas: options.captureCanvas,
                                           mayServeFrames: { [weak self] in self?.mayServeFrames(to: peer) ?? false }) { [weak self] touch in
             self?.touchFilter.handle(touch)
         }

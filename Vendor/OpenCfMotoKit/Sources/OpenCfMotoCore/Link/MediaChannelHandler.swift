@@ -36,6 +36,7 @@ public final class MediaChannelHandler: @unchecked Sendable {
     private let framePullTimeout: TimeInterval
     private let resynchronizeOnStartH264: Bool
     private let encoderParameters: @Sendable (BikeProfile, VideoCanvas) -> EncoderParameters
+    private let captureCanvas: (@Sendable (VideoCanvas) -> VideoCanvas)?
     private let mayServeFrames: @Sendable () -> Bool
     private let touchSink: @Sendable (PxcTouchFrame) -> Void
 
@@ -48,6 +49,7 @@ public final class MediaChannelHandler: @unchecked Sendable {
     public init(context: LinkSessionContext, frameSource: VideoFrameSource, stats: LinkStatsTracker,
                 framePullTimeout: TimeInterval, tag: String, resynchronizeOnStartH264: Bool = true,
                 encoderParameters: (@Sendable (BikeProfile, VideoCanvas) -> EncoderParameters)? = nil,
+                captureCanvas: (@Sendable (VideoCanvas) -> VideoCanvas)? = nil,
                 mayServeFrames: @escaping @Sendable () -> Bool = { true },
                 touchSink: @escaping @Sendable (PxcTouchFrame) -> Void) {
         self.context = context
@@ -57,6 +59,7 @@ public final class MediaChannelHandler: @unchecked Sendable {
         self.tag = tag
         self.resynchronizeOnStartH264 = resynchronizeOnStartH264
         self.encoderParameters = encoderParameters ?? { profile, _ in profile.encoderDefaults }
+        self.captureCanvas = captureCanvas
         self.mayServeFrames = mayServeFrames
         self.touchSink = touchSink
     }
@@ -112,11 +115,13 @@ public final class MediaChannelHandler: @unchecked Sendable {
         Log.i("LINK", "[\(tag)] REQ_CONFIG_CAPTURE extra: \(req.extraFieldsDescription) body=\(message.body.hexDump(limit: 40))")
         let profile = context.activeProfile
         if req.hasUsableSize {
-            let canvas = req.canvas
+            let canvas = captureCanvas?(req.canvas) ?? req.canvas
             context.setCanvas(canvas)
             prepare(canvas, profile: profile)
             Log.i("LINK", "[\(tag)] → RLY_CONFIG_CAPTURE(17) encoder=\(req.replyEncoder) w=\(canvas.width) h=\(canvas.height)")
-            try await write(req.reply().encoded())
+            let reply = ConfigCaptureReply(canvas: canvas, encoder: req.replyEncoder,
+                                           supportExtendProtocol: req.supportExtendProtocol)
+            try await write(reply.message.encoded())
             return [.canvasNegotiated(canvas)]
         }
         // Guard (not in Android): never reply a 0 dimension — keep the previous canvas.

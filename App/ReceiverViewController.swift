@@ -69,6 +69,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         return selectedSoundOutput
     }
     private let videoOutputSwitch = UISwitch()
+    private let browserMapSwitch = UISwitch()
     private let videoOutputPortField = UITextField()
     private let secureVideoOutputPortField = UITextField()
     private let httpsMode = ChoiceMenu(items: [CWL("本地 IP"), "sslip.io", "DuckDNS"])
@@ -77,6 +78,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let httpsStatus = StatusLabel()
     private let portStatus = StatusLabel()
     private let pictureInPictureButton = UIButton(type: .system)
+    private let hondaMirrorButton = UIButton(type: .system)
     private let driveControl = ChoiceMenu(items: [CWL("左舵"), CWL("右舵")])
     private let networkSummary = UILabel()
     private let locationManager = CLLocationManager()
@@ -363,8 +365,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var inlineVideoConstraints: [NSLayoutConstraint] = []
     private lazy var pictureInPicture = CarPlayPictureInPicture(surface: videoSurface)
     private let keepAlive = BackgroundKeepAlive()
-    /// ZEEHO_KEY: 内存看门狗——极核 AE6 长时间投屏防 jetsam。
-    private let zeehoMemoryWatchdog = ZeehoMemoryWatchdog()
+    /// ZEEHO_KEY: 冷启动恢复的心跳定时器（每分钟刷新「仍在投屏」时间戳）。
+    private var zeehoResumeHeartbeatTimer: Timer?
     private let keepAliveSwitch = UISwitch()
     private let headUnitOutput = ChoiceMenu(items: HeadUnitOutput.menuOrder.map(\.title), wrapsTitle: true)
     private enum HeadUnitOutput: Int {
@@ -388,10 +390,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         case voge250RR = 62
         case nwt150Pro2025 = 63
         case cfmoto450MT = 64, cfmoto450NK = 65, cfmoto675NK = 66, cfmoto800NKAdvanced = 67
+        case wuyangNWF150 = 68, storr500 = 69, vogeDS625X = 70
         case carLinkDirect = 201
         case declaredProtocol = 202
         // Display order is independent of the persisted raw values above.
-        static let menuOrder: [Self] = [.browser, .carLife, .carLinkDirect, .airPlay, .ninebot43, .ninebot, .ninebotSeven, .tailing, .tailingSeven, .zeeho, .zeehoAE5i, .zeehoSEPlus, .zeehoAE2, .zeehoAE4i, .zeehoAE6, .zeehoAE3, .cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto800MTX, .cfmoto450MT, .cfmoto450NK, .cfmoto675NK, .cfmoto800NKAdvanced, .cfmoto675SRR, .shouqu, .shouqu5, .shouqu5JPEG, .shouqu62, .ns150la, .sundiroNS125LA, .ns150gx25, .wuyangNWG150, .nwt150Pro2025, .zongshenRT150E, .ufr150vvl, .zxmoto820r, .zxmoto25, .zxmoto26, .benelli552X2024, .benelli552X2024Test2, .benelli552X2025, .benelli552X2026, .benelliTRK, .vogeDS800X, .zontes150D, .zontes368E, .zontes368G, .zontes703RR, .qjSRT550, .kove625X, .moriniXCape1200, .kove450Rally, .kove800X, .kove650, .qjSaisai450, .qjSaisai600RS, .cfmoto500SR, .vogeSR150C, .voge250RR, .kove800XEasyConn, .kove800XTravel24, .kove450R, .kove450RR, .kove450RRHighPerf, .kove450RRManIsland2, .kove800XHard]
+        static let menuOrder: [Self] = [.browser, .carLife, .carLinkDirect, .airPlay, .ninebot43, .ninebot, .ninebotSeven, .tailing, .tailingSeven, .zeeho, .zeehoAE5i, .zeehoSEPlus, .zeehoAE2, .zeehoAE4i, .zeehoAE6, .zeehoAE3, .cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto800MTX, .cfmoto450MT, .cfmoto450NK, .cfmoto675NK, .cfmoto800NKAdvanced, .cfmoto675SRR, .shouqu, .shouqu5, .shouqu5JPEG, .shouqu62, .ns150la, .sundiroNS125LA, .ns150gx25, .wuyangNWG150, .nwt150Pro2025, .wuyangNWF150, .storr500, .zongshenRT150E, .ufr150vvl, .zxmoto820r, .zxmoto25, .zxmoto26, .benelli552X2024, .benelli552X2024Test2, .benelli552X2025, .benelli552X2026, .benelliTRK, .vogeDS625X, .vogeDS800X, .zontes150D, .zontes368E, .zontes368G, .zontes703RR, .qjSRT550, .kove625X, .moriniXCape1200, .kove450Rally, .kove800X, .kove650, .qjSaisai450, .qjSaisai600RS, .cfmoto500SR, .vogeSR150C, .voge250RR, .kove800XEasyConn, .kove800XTravel24, .kove450R, .kove450RR, .kove450RRHighPerf, .kove450RRManIsland2, .kove800XHard]
         var menuIndex: Int { Self.menuOrder.firstIndex(of: self)! }
         var isZXMoto: Bool { self == .zxmoto25 || self == .zxmoto26 }
         var zxmotoPresetAddress: String? {
@@ -454,6 +457,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             case .cfmoto700MT: return .cfmoto700MT
             case .cfmoto800MT: return .cfmoto800MT
             case .cfmoto800MTX: return .cfmoto800MTX
+            case .wuyangNWF150: return .wuyangNWF150
+            case .storr500: return .storr500
+            case .vogeDS625X: return .vogeDS625X
             case .cfmoto450MT: return .cfmoto450MT
             case .cfmoto450NK: return .cfmoto450NK
             case .cfmoto675NK: return .cfmoto675NK
@@ -613,6 +619,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var checkingForUpdates = false
     private var updateCheckTask: Task<Void, Never>?
     private var updateTimer: Timer?
+    private var ae6MemoryTimer: Timer?
+    private var ae6Pressure = AE6CachePressure()
     private weak var updateSheet: UIViewController?
     private var updateSheetAutomatic = false
     private static let projectURL = URL(string: "https://github.com/xmz28/CarWithin")!
@@ -1109,6 +1117,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         fullscreenButton.isHidden = false; pictureInPictureButton.isHidden = false
         videoActions.tag = 8801
         stack.addArrangedSubview(videoActions)
+        hondaMirrorButton.configuration = .bordered()
+        hondaMirrorButton.setTitle(CWL("恢复仪表投屏页"), for: .normal)
+        hondaMirrorButton.addTarget(self, action: #selector(restoreHondaMirror), for: .touchUpInside)
+        hondaMirrorButton.isHidden = true
+        stack.addArrangedSubview(hondaMirrorButton)
         Self.barControls.forEach { controlBar.addArrangedSubview(makeControlButton($0)) }
         controlBar.axis = .horizontal; controlBar.distribution = .fillEqually; controlBar.spacing = 8
         controlBar.isHidden = true
@@ -1134,6 +1147,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             stack.widthAnchor.constraint(lessThanOrEqualToConstant: 720)
         ])
         receiver.onLog = { [weak self] in self?.log($0) }; bluetooth.onLog = { [weak self] in self?.log($0) }
+        receiver.onStartupMilestone = { [weak self] in self?.sameDevice.noteStartupMilestone($0) }
         receiver.onControlVerified = { [weak self] in self?.sameDevice.didVerifyControl() }
         receiver.onFirstBrowserVideo = { [weak self] in
             guard let self, self.running, self.outputMode == .browser, self.browserBackgroundRecovery != .ready else { return }
@@ -1192,6 +1206,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     self.networkStartupTask?.cancel()
                     self.networkStartupTask = nil
                     self.videoActions.isHidden = false; self.controlBar.isHidden = false
+                    self.hondaMirrorButton.isHidden = self.outputMode != .sundiroNS125LA
                     self.pictureInPictureButton.isHidden = self.pausesLocalPreviewWhenInactive
                     self.log(CWL("视频已送入本机显示层"))
                     if UIDevice.current.userInterfaceIdiom == .pad { self.showFullscreen() }
@@ -1318,14 +1333,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
         }
         keepAlive.onLog = { [weak self] in self?.log($0) }
-        // ZEEHO_KEY: 内存看门狗——逼近 jetsam 上限前重建会话，避免长时间投屏被系统杀掉。
-        zeehoMemoryWatchdog.onLog = { [weak self] in self?.log($0) }
-        zeehoMemoryWatchdog.onPressure = { [weak self] reason in
-            guard let self, self.running, self.modeControl.selectedSegmentIndex == 1 else { return }
-            self.restartCarPlay(reason: reason)
-        }
-        // 每分钟刷新「仍在投屏」时间戳：否则投屏一小时后被杀，冷启动会因时间太旧而拒绝恢复。
-        zeehoMemoryWatchdog.onHeartbeat = { ZeehoColdStartResume.markStreaming() }
+        // ZEEHO_KEY: 极核 AE6 内存监控由上游 startAE6MemoryMonitorIfNeeded（AE6CachePressure）
+        // 负责；这里只保留冷启动恢复所需的心跳（见 startZeehoResumeHeartbeatIfNeeded）。
         pictureInPicture.onRestore = { [weak self] in
             self?.hideFullscreen()
         }
@@ -1401,11 +1410,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         NotificationCenter.default.addObserver(self, selector: #selector(airPlayAudioRouteChanged),
             name: AVAudioSession.routeChangeNotification, object: nil)
         updateTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            self?.logInstrumentFootprint()
             self?.checkForUpdates(manual: false)
             self?.checkForVehiclePresetUpdates()
         }
     }
     deinit {
+        ae6MemoryTimer?.invalidate()
+        updateTimer?.invalidate()
         instrumentAutoStartTimer?.invalidate()
         wifiPathMonitor.cancel()
         networkStartupTask?.cancel()
@@ -1752,6 +1764,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     private func refreshVideoOutputSummary() {
         videoOutputSwitch.isEnabled = !running && outputMode == .browser
+        browserMapSwitch.isEnabled = !running
         videoOutputPortField.isEnabled = !running && outputMode == .browser && videoOutputSwitch.isOn
         secureVideoOutputPortField.isEnabled = videoOutputPortField.isEnabled
         if outputMode == .airPlay {
@@ -1825,6 +1838,23 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         button.setTitle(CWL("已复制"), for: .normal)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { button.setTitle(CWL("复制"), for: .normal) }
     }
+    @objc private func restoreHondaMirror() {
+        guard running, outputMode == .sundiroNS125LA, hondaMirrorButton.isEnabled else { return }
+        let run = localStartupID
+        hondaMirrorButton.isEnabled = false
+        receiver.requestHondaMirrorPage { [weak self] sent in
+            guard let self, self.running, self.localStartupID == run, self.outputMode == .sundiroNS125LA else { return }
+            let message = sent ? CWL("请求已发送，请查看仪表") : CWL("未能发送，请检查仪表连接")
+            self.hondaMirrorButton.setTitle(message, for: .normal)
+            self.log("NS125LA · " + message)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                guard let self, self.localStartupID == run else { return }
+                self.hondaMirrorButton.setTitle(CWL("恢复仪表投屏页"), for: .normal)
+                self.hondaMirrorButton.isEnabled = true
+            }
+        }
+    }
+
     @objc private func startPictureInPicture() {
         if !pictureInPicture.start() { statusLabel.text = CWL("暂时无法开启画中画") }
     }
@@ -1849,6 +1879,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let source = outputMode != .browser ? headUnitOutput.selectedTitle
             : followsCarScreen ? (screen.map { CWL("车机屏幕 {1}", [String(describing: $0.title)]) } ?? CWL("尚无车机屏幕，用固定分辨率")) : CWL("固定尺寸")
         log(CWL("画面计划：{1}×{2} @ {3} FPS {4}（{5}{6}）", [String(describing: plan.width), String(describing: plan.height), String(describing: plan.fps), String(describing: plan.codec.displayName), String(describing: source), String(describing: lightLevel > 0 ? CWL("，减轻档 {1}", [String(describing: lightLevel)]) : "")]))
+        config.externalMapEnabled = browserMapSwitch.isOn && (outputMode != .browser || config.videoOutputPort != nil)
         config.browserAudio = soundOutput == .browser && config.videoOutputPort != nil && outputMode == .browser
         if outputMode == .airPlay, config.videoOutputPort != nil { config.airPlayStreamID = UUID() }
         if let profile = outputMode.zeehoProfile {
@@ -2375,6 +2406,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 instrumentSourceRecovery = nil
             }
             configureDisplay(&config)
+            #if os(iOS) && !targetEnvironment(macCatalyst)
+            if #unavailable(iOS 17.0) { config.usesLocalIOS16Compatibility = true }
+            #endif
             do { try config.validate(requiresWiFiCredentials: requiresWiFiCredentials) } catch {
                 stopVehicleProjection()
                 log(CWL("无法启动本机 CarPlay：{1}", [String(describing: error.localizedDescription)]))
@@ -2390,9 +2424,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             if keepAliveSwitch.isOn { keepAlive.start() }
             view.endEditing(true)
             running = true; modeControl.isEnabled = false; setEditing(false)
-            // ZEEHO_KEY: 标记正在投屏（冷启动恢复用），极核 AE6 时启动内存看门狗。
+            // ZEEHO_KEY: 标记正在投屏（冷启动恢复用）并启动心跳刷新时间戳；
+            // AE6 内存监控已由上游 startAE6MemoryMonitorIfNeeded（AE6CachePressure）接管。
             ZeehoColdStartResume.markStreaming()
-            if outputMode == .zeeho { zeehoMemoryWatchdog.start() }
+            startZeehoResumeHeartbeatIfNeeded()
+            startAE6MemoryMonitorIfNeeded()
             antBMS.recordingVehicleName = headUnitOutput.selectedTitle
             antBMS.setReceiving(true)
             startButton.setTitle(CWL("停止 CarPlay"), for: .normal)
@@ -2610,7 +2646,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                       preservingProjectionActivity: Bool = false, allowInstrumentAutoRestart: Bool = false) {
         if !preservingProjectionActivity { endProjectionActivity() }
         handlebarBluetooth.stop()
-        zeehoMemoryWatchdog.stop()
+        zeehoResumeHeartbeatTimer?.invalidate()
+        zeehoResumeHeartbeatTimer = nil
         if !keepVehicleNavigation { stopVehicleProjection() }
         instrumentAutoStartGeneration = UUID()
         instrumentAutoStartSuppressed = allowInstrumentAutoRestart ? nil : instrumentAutoStartEndpoint()?.key
@@ -2641,6 +2678,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         updateCarLinkStatus(CWL("等待启动 CarPlay。"))
         carLinkPairingAlert?.dismiss(animated: true)
         running = false
+        ae6MemoryTimer?.invalidate(); ae6MemoryTimer = nil
         sessionHasVehicleButton = false
         screenAdaptation?.cancel(); screenAdaptation = nil
         reportedScreen = nil; primaryViewer = nil; pendingRestartReason = nil
@@ -2654,6 +2692,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         skippedLocalVideo = false
         videoActions.isHidden = true; controlBar.isHidden = true
+        hondaMirrorButton.isHidden = true
+        hondaMirrorButton.isEnabled = true
+        hondaMirrorButton.setTitle(CWL("恢复仪表投屏页"), for: .normal)
         displayedVideo = false; didRequestImmediatePiP = false
         receiver.onListening = nil; bluetooth.stop(); sameDevice.stop(); controlBrowser.stop(); receiver.stop()
         receiverBrowser.stop()
@@ -2974,15 +3015,31 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         restartCarPlay(reason: reason, forPerformance: true)
     }
+    /// ZEEHO_KEY: 极核 AE6 冷启动恢复的心跳：每分钟刷新「仍在投屏」时间戳，
+    /// 否则投屏一小时后被杀，冷启动会因时间太旧而拒绝恢复。
+    private var isZeehoAE6ResumeOutput: Bool {
+        outputMode == .zeehoAE6 || outputMode == .zeeho
+    }
+    private func startZeehoResumeHeartbeatIfNeeded() {
+        zeehoResumeHeartbeatTimer?.invalidate()
+        zeehoResumeHeartbeatTimer = nil
+        guard isZeehoAE6ResumeOutput else { return }
+        let timer = Timer(timeInterval: 60, repeats: true) { [weak self] timer in
+            guard let self, self.running, self.modeControl.selectedSegmentIndex == 1 else { timer.invalidate(); return }
+            ZeehoColdStartResume.markStreaming()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        zeehoResumeHeartbeatTimer = timer
+    }
     /// ZEEHO_KEY: 冷启动后自动恢复意外中断的极核 AE6 投屏。
-    /// 只在「上次意外中断 + 本机 CarPlay 模式 + 极核 6.2 寸输出 + 当前未运行」时动作。
+    /// 只在「上次意外中断 + 本机 CarPlay 模式 + 极核 AE6 输出 + 当前未运行」时动作。
     private func zeehoKeyResumeAfterColdStart() {
         let resume = ZeehoColdStartResume.state()
         guard resume.expectedStreaming else { return }
         let profile = outputMode.zeehoProfile.map { String(describing: $0) } ?? "无"
         guard resume.age <= ZeehoColdStartResume.maximumAge,
               modeControl.selectedSegmentIndex == 1,
-              outputMode == .zeeho,
+              isZeehoAE6ResumeOutput,
               !running, !waitingForNetwork else {
             log(CWL("极核 AE6 冷启动未恢复：{1}；模式={2} 车型={3} 运行中={4} 等待网络={5}",
                     [ZeehoColdStartResume.diagnosticLine(), String(modeControl.selectedSegmentIndex),
@@ -3101,10 +3158,32 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             stop()
         }
     }
+    private func startAE6MemoryMonitorIfNeeded() {
+        guard outputMode == .zeehoAE6 else { return }
+        ae6MemoryTimer?.invalidate()
+        ae6Pressure = AE6CachePressure()
+        ae6MemoryTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] timer in
+            guard let self, self.running, self.outputMode == .zeehoAE6 else { timer.invalidate(); return }
+            let footprint = ProjectionMemory.footprintMiB()
+            if self.ae6Pressure.shouldTrim(footprintMiB: footprint, now: ProcessInfo.processInfo.systemUptime) {
+                self.log("极核 AE6 Pro 物理内存持续偏高（\(footprint ?? 0) MiB），请求清理画布缓存")
+                self.receiver.discardZeehoRenderCaches()
+            }
+        }
+    }
+
+    private func logInstrumentFootprint() {
+        guard running, isZeehoAutoStartOutput, let mib = ProjectionMemory.footprintMiB() else { return }
+        log("\(outputMode.title) · 进程物理内存 \(mib) MiB · 前台=\(UIApplication.shared.applicationState == .active)")
+    }
+
     override func didReceiveMemoryWarning() {
         super.didReceiveMemoryWarning()
         guard running else { return }
         let state = UIApplication.shared.applicationState
+        logInstrumentFootprint()
+        if outputMode == .zeehoAE6 { ae6Pressure.recordTrim(at: ProcessInfo.processInfo.systemUptime) }
+        if isZeehoAutoStartOutput { receiver.discardZeehoRenderCaches() }
         log("iOS 内存警告 · 投屏运行中 · 前台=\(state == .active)")
     }
 
@@ -3136,11 +3215,12 @@ extension ReceiverViewController {
             (CWL("极核"), [.zeeho, .zeehoAE5i, .zeehoSEPlus, .zeehoAE2, .zeehoAE4i, .zeehoAE6, .zeehoAE3]),
             (CWL("春风"), [.cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto800MTX, .cfmoto450MT, .cfmoto450NK, .cfmoto675NK, .cfmoto800NKAdvanced, .cfmoto675SRR, .cfmoto500SR]),
             (CWL("首驱"), [.shouqu, .shouqu5, .shouqu5JPEG, .shouqu62]),
-            (CWL("本田"), [.ns150la, .sundiroNS125LA, .ns150gx25, .wuyangNWG150, .nwt150Pro2025]),
+            (CWL("本田"), [.ns150la, .sundiroNS125LA, .ns150gx25, .wuyangNWG150, .nwt150Pro2025, .wuyangNWF150]),
+            (CWL("高金"), [.storr500]),
             (CWL("赛科龙"), [.zongshenRT150E]),
             (CWL("豪爵"), [.ufr150vvl]),
             (CWL("张雪"), [.zxmoto820r, .zxmoto25, .zxmoto26]),
-            (CWL("贝纳利"), [.benelli552X2024, .benelli552X2024Test2, .benelli552X2025, .benelli552X2026, .benelliTRK]), (CWL("无极"), [.vogeDS800X, .vogeSR150C, .voge250RR]),
+            (CWL("贝纳利"), [.benelli552X2024, .benelli552X2024Test2, .benelli552X2025, .benelli552X2026, .benelliTRK]), (CWL("无极"), [.vogeDS625X, .vogeDS800X, .vogeSR150C, .voge250RR]),
             (CWL("升仕"), [.zontes150D, .zontes368E, .zontes368G, .zontes703RR]),
             (CWL("钱江"), [.qjSRT550, .qjSaisai450, .qjSaisai600RS]),
             (CWL("凯越"), [.kove625X, .kove650, .kove450Rally, .kove450R, .kove450RR, .kove450RRManIsland2, .kove450RRHighPerf, .kove800X, .kove800XEasyConn, .kove800XTravel24, .kove800XHard]),
@@ -3287,6 +3367,11 @@ extension ReceiverViewController {
         carLifeAddressField.addTarget(self, action: #selector(saveHeadUnitOutput), for: .editingDidEnd)
         updateCarLifeStatus(CWL("等待启动 CarPlay。"))
         updateAirPlayStatus(CWL("等待启动 CarPlay。"))
+        browserMapSwitch.isOn = defaults.bool(forKey: "browserInstrumentMap")
+        browserMapSwitch.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            UserDefaults.standard.set(self.browserMapSwitch.isOn, forKey: "browserInstrumentMap")
+        }, for: .valueChanged)
         videoOutputSwitch.isOn = defaults.object(forKey: "videoOutputEnabled") as? Bool ?? true
         videoOutputSwitch.addTarget(self, action: #selector(videoOutputToggled), for: .valueChanged)
         videoOutputPortField.text = String(defaults.object(forKey: "videoOutputPort") as? Int ?? 9888)
@@ -3618,6 +3703,47 @@ extension ReceiverViewController {
         return controller
     }
 
+    private func scanZeehoDashes() {
+        guard !running, !waitingForNetwork, let presenter = settingsNavigation?.topViewController else { return }
+        guard let local = ReceiverConfiguration.wifiIPv4Address() else {
+            alert(CWL("未连接 Wi-Fi"), CWL("请先连接仪表 Wi-Fi。"))
+            return
+        }
+        let mode = outputMode
+        updateZeehoStatus(CWL("正在通过 Bonjour 扫描仪表…"))
+        ZeehoDiscovery.shared.start(timeout: 4) { [weak self, weak presenter] results in
+            guard let self, let presenter, self.settingsNavigation?.topViewController === presenter,
+                  presenter.presentedViewController == nil, presenter.viewIfLoaded?.window != nil,
+                  !self.running, !self.waitingForNetwork, self.outputMode == mode else { return }
+            guard ReceiverConfiguration.wifiIPv4Address() == local else {
+                self.updateZeehoStatus(CWL("网络已变化，请重新扫描。"))
+                return
+            }
+            let dashes = TailingDiscovery.localDashes(results, localIP: local, port: TailingPorts.ios.announcement)
+            self.updateZeehoStatus(dashes.isEmpty ? CWL("未发现仪表，请确认已连接仪表 Wi-Fi。") : CWL("扫描完成"))
+            guard !dashes.isEmpty else { return }
+            let sheet = UIAlertController(title: CWL("选择仪表"), message: CWL("选择后将使用固定地址。"), preferredStyle: .actionSheet)
+            for dash in dashes {
+                sheet.addAction(UIAlertAction(title: "\(dash.serviceName)  \(dash.summary)", style: .default) { [weak self] _ in
+                    guard let self, !self.running, !self.waitingForNetwork, self.outputMode == mode,
+                          ReceiverConfiguration.wifiIPv4Address() == local else { return }
+                    self.activeZeehoAddressField.text = dash.host
+                    self.saveHeadUnitOutput()
+                    let toggle = mode == .zeehoSEPlus ? self.zeehoSEPlusAutomaticSwitch : self.zeeho62AutomaticSwitch
+                    toggle.setOn(false, animated: true)
+                    self.updateZeehoStatus(CWL("已选择仪表 ") + dash.host)
+                    self.zeehoAutomaticAddressChanged()
+                })
+            }
+            sheet.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+            if let popover = sheet.popoverPresentationController {
+                popover.sourceView = presenter.view
+                popover.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY, width: 0, height: 0)
+            }
+            presenter.present(sheet, animated: true)
+        }
+    }
+
     private func alert(_ title: String, _ message: String) {
         let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: CWL("好"), style: .default))
@@ -3786,12 +3912,13 @@ extension ReceiverViewController {
             }
             return [
                 SettingsSection(CWL("连接与输出"), connection),
-                SettingsSection("CarPlay", [
+                SettingsSection("CarPlay", footer: CWL("停止投屏后可切换。纯地图只影响外接画面，请在手机上操作。等待副屏或副屏断开时显示主屏。"), [
                     .page(CWL("画面"), icon: ("rectangle.on.rectangle", .systemGreen), detail: { [unowned self] in
                         if self.outputMode.isZXMoto { return "800×400 · H.264 · 30 FPS" }
                         if self.outputMode.zeehoProfile.map({ $0 != .zeeho62 }) == true || (self.outputMode.motorcycleProfile != nil && self.outputMode.motorcycleProfile?.transport != .thinkerRide) { return "跟随仪表上报尺寸" }
                         return self.outputMode.usesInstrumentWiFi ? CWL("仪表固定尺寸") : self.followsCarScreen ? CWL("跟随车机") : self.resolutionControl.selectedTitle.components(separatedBy: "（").first
                     }) { [unowned self] in self.displayPage() },
+                    .control(CWL("副屏纯地图"), icon: ("map", .systemGreen), browserMapSwitch),
                     .control(CWL("CarPlay 外观"), icon: ("circle.lefthalf.filled", .systemBlue), appearanceControl),
                     .page(CWL("声音"), icon: ("speaker.wave.2.fill", .systemOrange), detail: { [unowned self] in
                         switch self.soundOutput {
@@ -4751,6 +4878,16 @@ extension ReceiverViewController {
                 rows.append(.control("视频发送方式", icon: ("film", .systemIndigo), zeehoSEPlusVideoModeControl))
                 rows.append(.info("当前发送方式", selectedZeehoVideoMode.title))
                 rows.append(.info(CWL("使用说明"), "全宽适合本机 1600×770 仪表。直传兼容性待实测，黑屏时改回兼容转码。25 FPS 或启用 BMS 卡片时自动使用转码。锁屏时暂停手机预览，后台保持需开启。"))
+            }
+            if outputMode != .qjSaisai450 {
+                if outputMode != .zeehoAE5i && !running && !waitingForNetwork {
+                    rows.append(.action(CWL("扫描仪表（Bonjour）"), icon: ("dot.radiowaves.left.and.right", .systemBlue)) { [unowned self] in
+                        self.scanZeehoDashes()
+                    })
+                }
+                if let caps = UserDefaults.standard.string(forKey: ZeehoCapabilities.defaultsKey), !caps.isEmpty {
+                    rows.append(.info(CWL("上次极核仪表能力"), caps))
+                }
             }
             if usesAutomaticZeehoAddress {
                 rows.append(.info("仪表 IP", "连接时自动匹配，结果见日志"))

@@ -6,6 +6,65 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StabilityTest {
+    @Test fun zxmotoYearAndRouteAreExplicit() {
+        val older = InstrumentModel.ZXMOTO_500RR_2025
+        val newer = InstrumentModel.ZXMOTO_500RR_2026
+        assertEquals("192.168.13.1", older.apGateway)
+        assertEquals("192.168.21.1", newer.apGateway)
+        for (model in listOf(older, newer)) {
+            assertTrue(model.supportsAp && model.is500rr)
+            assertFalse(model.matchesP2p("iteAP", false))
+            assertTrue(model.matchesP2p("iteAP", true))
+            assertEquals(800 to 400, checkNotNull(model.profile).let { it.width() to it.height() })
+        }
+        assertFalse(InstrumentModel.ZXMOTO_820R.is500rr)
+    }
+
+    @Test fun zxmotoRequiresObservedHeartbeatAndPreservesMultipleSlices() {
+        val link = Zxmoto500rr(null)
+        link.use {
+            link.observe("""{"ack":1}""".toByteArray(), 100)
+            link.checkHeartbeat(13_000_000_000L)
+            link.observe("""{"ver":1}""".toByteArray(), 100)
+            link.checkHeartbeat(12_000_000_100L)
+            assertThrows(java.net.SocketTimeoutException::class.java) { link.checkHeartbeat(12_000_000_101L) }
+        }
+        val sps = byteArrayOf(0,0,0,1,0x67,2)
+        val pps = byteArrayOf(0,0,1,0x68,3)
+        val slices = byteArrayOf(0,0,1,0x65,4,0,0,0,1,0x65,5)
+        fun packet(bytes: ByteArray) = Kove450RRConnection.hardVideoPacket(bytes, 255)
+        assertArrayEquals(packet(sps) + packet(pps) + packet(slices), Zxmoto500rr.video(sps + pps + slices, 255))
+        assertArrayEquals(packet(slices), Zxmoto500rr.video(slices, 255))
+        assertThrows(java.io.IOException::class.java) { Zxmoto500rr.video(byteArrayOf(0,0,1), 0) }
+    }
+
+    @Test fun sr250GtUsesOnlyTheSharedMtxHandshake() {
+        val model = InstrumentModel.VOGE_SR250GT
+        val profile = checkNotNull(model.profile)
+        assertTrue(profile.easyConn() && profile.usesMtxHandshake())
+        assertFalse(profile.cfmoto800Mtx())
+        assertEquals(listOf(1024,608,30,3500000), listOf(profile.width(),profile.height(),profile.fps(),profile.bitrate()))
+        assertTrue(model.matchesP2p("VOGE-3AA3", false))
+        assertTrue(model.matchesP2p("DIRECT-voge-3aa3", false))
+        for (name in listOf("VOGE-", "VOGE-G123", "VOGE-3AA3-other", "CFMOTO-3AA3"))
+            assertFalse(model.matchesP2p(name, false))
+        assertFalse(InstrumentModel.CFMOTO_800MTX.matches("VOGE-3AA3"))
+        assertFalse(InstrumentModel.VOGE_SR150C.matches("VOGE-3AA3"))
+        assertEquals(CarLifeResolutionMode.INSTRUMENT_PROPORTIONAL, defaultCarLifeResolutionMode(model))
+    }
+
+    @Test fun sr250GtRequiresStableVideoBeforeAnotherRetry() {
+        val recovery = TransportRecovery()
+        assertEquals(300L, recovery.nextDelay(sameRouteRetry = true))
+        recovery.beginTransport()
+        recovery.acknowledged(100)
+        recovery.acknowledged(15_200)
+        assertNull(recovery.nextDelay(sameRouteRetry = true))
+        for (i in 1L..15) recovery.acknowledged(15_200 + 1000 * i)
+        assertEquals(300L, recovery.nextDelay(sameRouteRetry = true))
+        assertNull(recovery.nextDelay(sameRouteRetry = true))
+    }
+
     @Test fun cycloneProfilesDoNotChangeOtherModels() {
         val rt = InstrumentModel.ZONGSHEN_RT250
         val rc = InstrumentModel.ZONGSHEN_RC401
@@ -49,7 +108,7 @@ class StabilityTest {
     }
 
     @Test fun retryBudgetIsForConsecutiveFailures() {
-        val recovery = NinebotRecovery()
+        val recovery = TransportRecovery()
         repeat(10) {
             assertEquals(1000L, recovery.nextDelay())
             recovery.beginTransport()

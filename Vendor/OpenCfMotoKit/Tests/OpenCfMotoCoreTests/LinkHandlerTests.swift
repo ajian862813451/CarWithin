@@ -192,6 +192,25 @@ final class LinkMediaHandlerTests: XCTestCase {
         XCTAssertTrue(ctx.canvasNegotiated)
     }
 
+    func testCaptureOverrideChangesEncoderAndReplyTogether() async throws {
+        let src = LinkFakeFrameSource()
+        let ctx = LinkSessionContext(phone: LinkTestKeys.examplePhone, signer: LinkTestKeys.fixtureSigner)
+        let h = MediaChannelHandler(context: ctx, frameSource: src, stats: LinkStatsTracker(),
+                                    framePullTimeout: 0.2, tag: ":10921", captureCanvas: { original in
+            var canvas = original
+            canvas.height = 368
+            return canvas
+        }, touchSink: { _ in })
+        let w = Writes()
+        let ev = try await send(h, 16, body: LinkDashSamples.configCaptureBody(width: 800, height: 480), into: w)
+        let canvas = VideoCanvas(width: 800, height: 368, requestedWidth: 800, requestedHeight: 480, requestedFps: 30)
+        XCTAssertEqual(ev, [.canvasNegotiated(canvas)])
+        XCTAssertEqual(ctx.canvas, canvas)
+        XCTAssertEqual(w.all, [linkHex("11 00 09 00 00 00 00 00 02 00 00 00 20 03 70 01 00")])
+        guard case let .prepare(actual, _) = src.calls.first else { return XCTFail("encoder was not prepared") }
+        XCTAssertEqual(actual, canvas)
+    }
+
     func testConfigCaptureWithoutUsableSizeKeepsPreviousCanvas() async throws {
         let src = LinkFakeFrameSource()
         let h = makeHandler(source: src)

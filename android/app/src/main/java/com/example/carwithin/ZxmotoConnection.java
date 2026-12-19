@@ -1,7 +1,7 @@
 package com.example.carwithin;
 
 // SPDX-License-Identifier: AGPL-3.0-only
-// EYLink mirror channel based on App/EylinkOutput.swift.
+// Mirror channel shared by App/EylinkOutput.swift (820R) and App/ZxMotoOutput.swift (500RR).
 import java.io.DataInputStream;
 import java.io.IOException;
 import java.net.Socket;
@@ -10,7 +10,7 @@ import java.nio.ByteOrder;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
-final class Zxmoto820rConnection implements AutoCloseable {
+final class ZxmotoConnection implements AutoCloseable {
     record Geometry(int width, int height, int fps, int bitrate) {}
 
     private final StreamProfile profile;
@@ -19,9 +19,20 @@ final class Zxmoto820rConnection implements AutoCloseable {
     private volatile Geometry geometry;
     private volatile IOException failure;
     private long nextSizeReport;
+    private final Zxmoto500rr extra;
+    private final MirrorSession.Listener listener;
+    private int sent;
+    private final String model;
 
-    Zxmoto820rConnection(StreamProfile profile) {
+    ZxmotoConnection(StreamProfile profile) {
+        this(profile, null);
+    }
+
+    ZxmotoConnection(StreamProfile profile, MirrorSession.Listener listener) {
         this.profile = profile;
+        this.listener = listener;
+        extra = profile.zxmoto500rr() ? new Zxmoto500rr(listener) : null;
+        model = extra == null ? "张雪 820R" : "张雪 500RR";
     }
 
     Geometry start(P2pController.Route route) throws IOException, InterruptedException {
@@ -29,6 +40,11 @@ final class Zxmoto820rConnection implements AutoCloseable {
     }
 
     Geometry start(P2pController.Route route, int port) throws IOException, InterruptedException {
+        return start(route, port, 11113);
+    }
+
+    Geometry start(P2pController.Route route, int port, int messagePort) throws IOException, InterruptedException {
+        if (extra != null) extra.open(route, messagePort);
         Kove450RRConnection.connect(socket, route, port);
         new Thread(this::readReplies, "ZXMOTO EYLink mirror").start();
         byte[] start = dimensions(4, Math.min(profile.width(), profile.height()),
@@ -38,10 +54,11 @@ final class Zxmoto820rConnection implements AutoCloseable {
             if (ready.getCount() != 0) socket.getOutputStream().write(start);
             if (ready.await(500, TimeUnit.MILLISECONDS)) {
                 checkHealth();
+                if (extra != null) extra.activate();
                 return geometry;
             }
         }
-        throw new IOException("张雪 820R 仪表未返回画面参数");
+        throw new IOException(model + " 仪表未返回画面参数");
     }
 
     private void readReplies() {
@@ -59,14 +76,18 @@ final class Zxmoto820rConnection implements AutoCloseable {
                         geometry = parseGeometry(body, profile);
                         ready.countDown();
                     }
+                } else if (extra != null && first == 0x54 && second == 0x50) {
+                    in.readFully(new byte[13]);
                 } else if (first == 0xaa && second == 0xbb &&
                         in.readUnsignedByte() == 0xcc && in.readUnsignedByte() == 0x0f) {
                     in.readInt();
                     int length = Integer.reverseBytes(in.readInt());
                     if (length < 0 || length > 2048) throw new IOException("EYLink 心跳长度无效");
-                    in.readFully(new byte[length]);
+                    byte[] body = new byte[length];
+                    in.readFully(body);
+                    if (extra != null) extra.observe(body, System.nanoTime());
                 } else {
-                    throw new IOException("张雪 820R 仪表回应格式不受支持");
+                    throw new IOException(model + " 仪表回应格式不受支持");
                 }
             }
         } catch (IOException error) {
@@ -111,15 +132,46 @@ final class Zxmoto820rConnection implements AutoCloseable {
                 Math.min(profile.width(), profile.height())));
             nextSizeReport = now + 2000;
         }
-        socket.getOutputStream().write(Kove450RRConnection.hardVideoPacket(annexB, timestamp));
+        if (extra == null) {
+            socket.getOutputStream().write(Kove450RRConnection.hardVideoPacket(annexB, timestamp));
+        } else {
+            socket.getOutputStream().write(Zxmoto500rr.video(annexB, timestamp));
+            if (++sent % 30 == 1 && listener != null) listener.acknowledged(now);
+        }
     }
 
     void checkHealth() throws IOException {
         if (failure != null) throw failure;
-        if (socket.isClosed()) throw new IOException("张雪 820R 会话已停止");
+        if (extra != null) extra.checkHeartbeat(System.nanoTime());
+        if (socket.isClosed()) throw new IOException(model + " 会话已停止");
+    }
+
+    boolean shouldReopen(Exception error) {
+        Exception cause = failure != null ? failure : error;
+        return extra != null && sent > 0 && (cause instanceof java.io.EOFException ||
+            cause instanceof java.net.SocketException || cause instanceof java.net.SocketTimeoutException);
+    }
+
+    // Cancellation may originate on the main thread. Give the writer a short chance
+    // to send STOP, then interrupt a blocked write even if the peer stopped reading.
+    void cancel() {
+        if (extra == null || geometry == null) { close(); return; }
+        new Thread(() -> {
+            try { Thread.sleep(300); } catch (InterruptedException ignored) { }
+            close();
+        }, "500RR cancel").start();
+    }
+
+    void finish() {
+        try {
+            if (extra != null && geometry != null && !socket.isClosed())
+                socket.getOutputStream().write(Kove450RRConnection.packet(5, 0).array());
+        } catch (IOException ignored) { }
+        finally { close(); }
     }
 
     @Override public void close() {
+        if (extra != null) extra.close();
         try { socket.close(); } catch (IOException ignored) { }
         ready.countDown();
     }

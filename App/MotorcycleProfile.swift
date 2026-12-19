@@ -13,6 +13,8 @@ enum MotorcycleProfile: String, CaseIterable {
     case zontes150D
     case cfmoto450MT, cfmoto450NK, cfmoto675NK, cfmoto800NKAdvanced
 
+    case wuyangNWF150, storr500, vogeDS625X
+
     enum Transport { case easyConn, yunmo, thinkerRide, shouqu, erya, kove24, kove450RRH264, kove800XEY }
     var transport: Transport {
         switch self {
@@ -39,6 +41,8 @@ enum MotorcycleProfile: String, CaseIterable {
             .sundiroNS125LA: "本田 NS125LA 5 寸",
             .ns150gx25: "NS150GX（25 款）",
             .wuyangNWG150: "五羊本田 NWG150",
+            .wuyangNWF150: "五羊本田 NWF150 智能扶手版",
+            .storr500: "高金 STORR500 铁甲蛹", .vogeDS625X: "无极 DS625X（2026 款）",
             .nwt150Pro2025: "五羊本田 NWT150 Pro（2025 款）",
             .zongshenRT150E: "赛科龙 RT150E 5 寸",
             .kove650: "凯越 650", .qjSaisai600RS: "钱江 26 款赛 600RS 竞技版",
@@ -100,6 +104,9 @@ enum MotorcycleProfile: String, CaseIterable {
 
     var width: Int {
         if let canvas = motoplayInitialCanvas { return canvas.width }
+        if self == .wuyangNWF150 { return 600 }
+        if self == .storr500 { return 480 }
+        if self == .vogeDS625X { return Self.qjSaisai600RS.width }
         if self == .zontes150D { return 800 }
         if [.benelli552X2024, .benelli552X2024Test2, .benelli552X2025, .benelli552X2026].contains(self) { return 800 }
         if self == .cfmoto800MTX { return 672 }
@@ -113,8 +120,12 @@ enum MotorcycleProfile: String, CaseIterable {
     }
     var height: Int {
         if let canvas = motoplayInitialCanvas { return canvas.height }
+        if self == .wuyangNWF150 { return 726 }
+        if self == .storr500 { return 624 }
+        if self == .vogeDS625X { return Self.qjSaisai600RS.height }
         if self == .zontes150D { return 384 }
-        if [.benelli552X2024, .benelli552X2024Test2, .benelli552X2025, .benelli552X2026].contains(self) { return 480 }
+        if self == .benelli552X2025 { return 368 }
+        if [.benelli552X2024, .benelli552X2024Test2, .benelli552X2026].contains(self) { return 480 }
         if self == .cfmoto800MTX { return 1104 }
         if self == .wuyangNWG150 { return 600 }
         if self == .nwt150Pro2025 { return 608 }
@@ -162,6 +173,9 @@ enum MotorcycleProfile: String, CaseIterable {
         }
     }
     var instructions: String {
+        if self == .wuyangNWF150 { return CWL("打开智能扶手版仪表互联页面，加入仪表 Wi-Fi，结束原厂 App 投屏，再启动 CarPlay。此档使用 600×726 竖屏画布。") }
+        if self == .storr500 { return CWL("加入仪表 Wi-Fi，打开仪表投屏页面后启动 CarPlay。480×638 面板按 480×624 竖屏输出。") }
+        if self == .vogeDS625X { return CWL("退出咕咕行投屏，打开仪表的手机互联页面，连接仪表 Wi-Fi 后启动 CarPlay。支持仪表对时，输出尺寸由仪表协商。") }
         if motoplayInitialCanvas != nil {
             return CWL("停车后打开仪表的 MotoPlay 手机互联页面，让 iPhone 加入仪表提供的 Wi-Fi，结束官方 App 的投屏，再启动 CarPlay。使用 iPhone 操作，声音走 iPhone 或蓝牙。仅测试仪表热点版本，仪表触控和车把键仍待验证。")
         }
@@ -243,7 +257,8 @@ enum MotorcycleProfile: String, CaseIterable {
         if [.benelli552X2024Test2, .benelli552X2025, .benelli552X2026].contains(self) {
             // The legacy engine fixes encoding at 30 FPS / 6 Mbps and negotiates the canvas.
             return .init(width: width, height: height, fps: 30, bitrate: 6_000_000,
-                         label: title, discoversEasyConn: true, pxcVariant: .easyConnLegacy)
+                         label: title, discoversEasyConn: true, pxcVariant: .easyConnLegacy,
+                         overridesLegacyCaptureSize: self == .benelli552X2025)
         }
         if self == .cfmoto800MTX {
             return .init(width: width, height: height, fps: 30, bitrate: 3_500_000,
@@ -278,12 +293,15 @@ enum MotorcycleProfile: String, CaseIterable {
         case .kove800XEasyConn:
             return .init(width: width, height: height, fps: 25, bitrate: 3_500_000,
                          label: title, discoversEasyConn: true, pxcVariant: .yilianTravel)
-        case .qjSaisai600RS:
+        case .storr500:
+            return .init(width: width, height: height, fps: 30, bitrate: 4_500_000,
+                         label: title, discoversEasyConn: true, pxcVariant: .storr500)
+        case .qjSaisai600RS, .vogeDS625X:
             return .init(width: width, height: height, fps: 25, bitrate: 3_500_000,
                          label: title, discoversEasyConn: true, pxcVariant: .qj600RS)
         case .cfmoto500SR:
             return .init(width: width, height: height, fps: 25, bitrate: 2_500_000,
-                         label: title, discoversEasyConn: true)
+                         label: title, discoversEasyConn: true, pxcVariant: .standardHeartbeat)
         default: break
         }
         let variant: PxcConnection.Variant
@@ -293,7 +311,10 @@ enum MotorcycleProfile: String, CaseIterable {
         case .ns150la:
             variant = .ns150la; bitrate = 4_000_000
             acknowledgesChannelAuth = false
-        case .ns150gx25:
+        case .zontes368G:
+            variant = .standardHeartbeat; bitrate = 3_500_000
+            acknowledgesChannelAuth = false
+        case .ns150gx25, .wuyangNWF150:
             variant = .ns150gx25; bitrate = 4_000_000
             acknowledgesChannelAuth = true
         case .nwt150Pro2025:

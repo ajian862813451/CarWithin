@@ -26,10 +26,10 @@ class Zxmoto820rProtocolTest {
     fun mirrorUsesMeasuredLandscapeWindowAndKeepsSourcePresetSeparate() {
         val profile = requireNotNull(InstrumentModel.ZXMOTO_820R.profile)
         assertEquals(1600 to 736, profile.width() to profile.height())
-        assertEquals(Zxmoto820rConnection.Geometry(800, 368, 30, 3_000_000),
-            Zxmoto820rConnection.parseGeometry(reply(368, 800, 800, 368, 30, 3000), profile))
-        assertEquals(Zxmoto820rConnection.Geometry(368, 800, 25, 4_000_000),
-            Zxmoto820rConnection.parseGeometry(reply(367, 800, 0, 0, 25, 0), profile))
+        assertEquals(ZxmotoConnection.Geometry(800, 368, 30, 3_000_000),
+            ZxmotoConnection.parseGeometry(reply(368, 800, 800, 368, 30, 3000), profile))
+        assertEquals(ZxmotoConnection.Geometry(368, 800, 25, 4_000_000),
+            ZxmotoConnection.parseGeometry(reply(367, 800, 0, 0, 25, 0), profile))
     }
 
     @Test
@@ -46,16 +46,16 @@ class Zxmoto820rProtocolTest {
                         peer.soTimeout = 4000
                         val input = DataInputStream(peer.getInputStream())
                         val start = ByteArray(16).also { input.readFully(it) }
-                        assertArrayEquals(Zxmoto820rConnection.dimensions(4, 736, 1600), start)
+                        assertArrayEquals(ZxmotoConnection.dimensions(4, 736, 1600), start)
                         peer.getOutputStream().write(byteArrayOf(0x4f, 0x4b) + reply(368, 800, 800, 368, 30, 3000))
                         val report = ByteArray(16).also { input.readFully(it) }
-                        assertArrayEquals(Zxmoto820rConnection.dimensions(6, 1600, 736), report)
+                        assertArrayEquals(ZxmotoConnection.dimensions(6, 1600, 736), report)
                         val video = ByteArray(16 + frame.size).also { input.readFully(it) }
                         assertArrayEquals(Kove450RRConnection.hardVideoPacket(frame, 10), video)
                     }
                 }
-                Zxmoto820rConnection(StreamProfile.zxmoto820r()).use { session ->
-                    assertEquals(Zxmoto820rConnection.Geometry(800, 368, 30, 3_000_000),
+                ZxmotoConnection(StreamProfile.zxmoto820r()).use { session ->
+                    assertEquals(ZxmotoConnection.Geometry(800, 368, 30, 3_000_000),
                         session.start(route, server.localPort))
                     session.send(frame, 10, 1000)
                     remote.get(5, TimeUnit.SECONDS)
@@ -68,14 +68,14 @@ class Zxmoto820rProtocolTest {
 
     @Test(expected = IOException::class)
     fun unsafeResolutionIsRejectedBeforeEncoderCreation() {
-        Zxmoto820rConnection.parseGeometry(reply(0, 0, 65535, 368, 30, 3000), StreamProfile.zxmoto820r())
+        ZxmotoConnection.parseGeometry(reply(0, 0, 65535, 368, 30, 3000), StreamProfile.zxmoto820r())
     }
 
     @Test
     fun mirrorStartHasLittleEndianDimensionsAndDoesNotAlterExistingProfiles() {
         assertArrayEquals(byteArrayOf(0xaa.toByte(), 0xbb.toByte(), 0xcc.toByte(), 4,
             0, 0, 0, 0, 4, 0, 0, 0, 0xe0.toByte(), 2, 0x40, 6),
-            Zxmoto820rConnection.dimensions(4, 736, 1600))
+            ZxmotoConnection.dimensions(4, 736, 1600))
         assertTrue(InstrumentModel.ZXMOTO_820R.usesNamedAp)
         assertTrue(InstrumentModel.ZXMOTO_820R.matches("iteAP"))
         assertTrue(InstrumentModel.ZXMOTO_820R.matches("ZXMOTO-1234"))

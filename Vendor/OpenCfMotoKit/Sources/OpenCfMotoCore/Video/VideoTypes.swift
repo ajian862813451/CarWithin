@@ -5,8 +5,8 @@
 import Foundation
 
 /// The video canvas negotiated by REQ_RV_CONFIG_CAPTURE (16) → RLY 17.
-/// `width`/`height` are the encoded size = requested size rounded DOWN to a multiple of 16
-/// (`& 0xFFF0`, never overridden by any profile): 800×386 → 800×384 (CFDL16), 800×951 → 800×944
+/// `width`/`height` are the encoded size, normally rounded down from the requested size to a multiple of 16
+/// (`& 0xFFF0`): 800×386 → 800×384 (CFDL16), 800×951 → 800×944
 /// (CFDL26), 1280×576 (800MT). The encoder must produce exactly this size.
 public struct VideoCanvas: Sendable, Equatable, Hashable, Codable, CustomStringConvertible {
     public var width: Int

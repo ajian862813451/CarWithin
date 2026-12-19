@@ -4,6 +4,28 @@
 
 For release packages, checksums, and full release assets, see [GitHub Releases](https://github.com/xmz28/CarWithin/releases).
 
+## 1.2.0 Updates
+
+- To show the navigation map on the external screen, stop projection and turn on Map only on secondary display below Display in CarPlay settings. The phone keeps the full touch interface. The main screen appears while waiting for the map or after the secondary stream disconnects.
+- BMS adds a vertical layout and a Ninebot bottom-right shortcut. The map can show battery data in the browser and on dashboards that already support the overlay.
+- Improved video recovery and streaming on 4.3, 5 and 7 inch Ninebot displays and memory use on ZEEHO AE6 Pro. Honda NS125LA users can restore the projection page manually.
+- Added experimental read-only Daly / 100Balance and TianPower profiles, improved LuXing reconnection and adjusted local CarPlay clock sync on iOS 16.
+
+## 1.1.3 Updates
+
+- Added seven experimental dashboard presets for the CFMOTO 450MT, 450NK, 675NK and 800NK Advanced, Wuyang Honda NWF150 smart armrest edition, GK STORR500 and 2026 Voge DS625X.
+- Improved Ninebot video startup and decoder recovery, ZEEHO discovery and memory handling, and reduced video buffer copies during browser streaming.
+- Updated keepalives or frame replies for the QJMotor 600RS, Zontes 368G, CFMOTO 500SR and Haojue UFR150 VVL. Corrected the 2025 Benelli 552X display area.
+- Local CarPlay on iOS 16 now identifies the startup stage that timed out and retries keyframe requests when only video configuration arrives.
+
+### Dashboard setup and recovery
+
+- The four new CFMOTO presets require a MotoPlay dashboard that provides a Wi-Fi hotspot. Open the dashboard connection page while parked, join its Wi-Fi, stop casting in the official app and start CarPlay. The 800NK Advanced reserves space at the top. Touch and handlebar controls still need testing.
+- The portrait canvases are 600×726 for the NWF150 and 480×624 for the STORR500. The 2026 DS625X responds to clock synchronization requests. Compatibility varies by model year and firmware.
+- The 2025 Benelli 552X now uses 800×368 for the source, capture reply and encoder. Other years retain their previous settings.
+- Ninebot retains a recovery keyframe during decoder interruptions. ZEEHO supports Bonjour discovery and saves confirmed addresses. The app releases rebuildable rendering caches on memory warnings.
+- On iOS 16, cases where the system never requests a video stream still require investigation on the affected device.
+
 ## 1.1.2 Updates
 
 - Added an experimental preset for the 2025 Wuyang Honda NWT150 Pro 7-inch dashboard.

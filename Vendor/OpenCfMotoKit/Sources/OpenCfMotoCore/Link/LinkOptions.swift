@@ -103,6 +103,8 @@ public struct LinkOptions: Sendable {
     /// Encoder parameters passed to `VideoFrameSource.prepare` (default: the profile's encoder
     /// defaults). The app plugs its EncoderPlanner (quality, power mode, adaptive policy) here.
     public var encoderParameters: (@Sendable (BikeProfile, VideoCanvas) -> EncoderParameters)?
+    /// Override the encoded dimensions for a dashboard preset with an inaccurate size report.
+    public var captureCanvas: (@Sendable (VideoCanvas) -> VideoCanvas)?
     /// Wall clock in epoch ms for 0x10601 phone stamps (tests inject a fixed value).
     public var wallClockMillis: @Sendable () -> Int64 = { HuTimeSync.currentMillis() }
     /// Device time zone for 0x10601 phone stamps (re-read on every frame).

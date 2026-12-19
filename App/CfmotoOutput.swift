@@ -26,6 +26,7 @@ struct CfmotoProfile: Equatable {
     /// 覆盖探测/身份回包里的 packageName（部分亿连车机只认特定包名）。
     var packageOverride: String? = nil
     var usesAdvancedEasyConnProfile = false
+    var overridesLegacyCaptureSize = false
 
     static let fiveInch = CfmotoProfile(width: 800, height: 386, fps: 25, bitrate: 2_500_000, label: "春风 5 寸")
     static let sixInch = CfmotoProfile(width: 1024, height: 515, fps: 30, bitrate: 4_500_000, label: "春风 6.2 寸")
@@ -74,6 +75,11 @@ final class CfmotoOutput {
     func append(_ data: Data, codec: VideoCodec, keyframe: Bool) {
         guard codec == .h264 else { return }
         session?.append(data, keyframe: keyframe)
+    }
+
+    func requestMirrorPage(completion: @escaping (Bool) -> Void) {
+        guard let session else { completion(false); return }
+        session.requestMirrorPage(completion: completion)
     }
 
     func stop() {
@@ -201,6 +207,8 @@ final class CfmotoOutput {
                         }
                         attemptAddress = current
                     }
+                    let legacyCaptureSize = profile.overridesLegacyCaptureSize
+                        ? (width: profile.pxcWidth, height: profile.pxcHeight) : nil
                     let conn = PxcConnection(localIP: attemptAddress, targetIP: targetAddress,
                                              phone: phone, dashboard: profile.label,
                                              identityProvider: identityProvider,
@@ -209,6 +217,7 @@ final class CfmotoOutput {
                                              acknowledgesChannelAuth: profile.acknowledgesChannelAuth,
                                              acknowledgesInstrumentLog: profile.acknowledgesInstrumentLog,
                                              packageOverride: profile.packageOverride,
+                                             legacyCaptureSize: legacyCaptureSize,
                                              usesAdvancedEasyConnProfile: profile.usesAdvancedEasyConnProfile, log: onLog)
                     guard installConnection(conn) else { break }
                     do {
@@ -508,6 +517,27 @@ final class CfmotoOutput {
             report("\(profile.label)持续连接失败，已自动停止")
             onGiveUp?()
             return true
+        }
+
+        func requestMirrorPage(completion: @escaping (Bool) -> Void) {
+            guard let conn = lock.withLock({ connection }) else { completion(false); return }
+            DispatchQueue.global(qos: .userInitiated).async { [weak self, weak conn] in
+                guard let self, let conn, self.active else { completion(false); return }
+                do {
+                    guard try conn.requestMirrorPage() else { completion(false); return }
+                    self.queue.async {
+                        guard self.lock.withLock({ !self.cancelled && self.connection === conn }) else {
+                            completion(false); return
+                        }
+                        self.lastKeyframe = -.infinity
+                        self.requestKeyframe()
+                        completion(true)
+                    }
+                } catch {
+                    self.onLog("本田手动恢复投屏页失败：\(error.localizedDescription)")
+                    completion(false)
+                }
+            }
         }
 
         private func installConnection(_ next: PxcConnection) -> Bool {

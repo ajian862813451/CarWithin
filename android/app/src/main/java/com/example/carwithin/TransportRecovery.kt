@@ -1,7 +1,7 @@
 package com.example.carwithin
 
 /** Main-thread only. Only sustained responses from the active transport restore its retry budget. */
-internal class NinebotRecovery {
+internal class TransportRecovery {
     private var failures = 0
     private var first: Long? = null
     private var last: Long? = null
@@ -22,7 +22,13 @@ internal class NinebotRecovery {
         if (now - (first ?: now) >= 15_000) failures = 0
     }
 
-    fun nextDelay(): Long? {
+    fun nextDelay(sameRouteRetry: Boolean = false): Long? {
+        // Retry an established TCP session once without rebuilding the Wi-Fi route.
+        if (sameRouteRetry) {
+            if (failures != 0) return null
+            failures++
+            return 300L
+        }
         if (failures >= 5) return null
         return (1000L shl failures++).coerceAtMost(8000L)
     }
