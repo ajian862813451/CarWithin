@@ -16,14 +16,15 @@ final class DeclaredJPEGOutput {
     }
 
     func start(local: String, preset: VehiclePreset, state: @escaping (String) -> Void,
-               keyframe: @escaping () -> Void) {
+               keyframe: @escaping () -> Void,
+               negotiated: ((DeclaredJPEGProtocol.Display?) -> Void)? = nil) {
         stop()
         guard let rules = preset.protocolRules, let controlPort = preset.controlPort,
               let videoPort = preset.videoPort else { return }
         let next = Session(passthrough: rules.passthroughH264 == true, state: state, keyframe: keyframe)
         session = next
         next.setBMSOverlay(overlay, configuration: overlayConfiguration)
-        next.connect(local: local, target: preset.address, control: controlPort, video: videoPort, rules: rules)
+        next.connect(local: local, target: preset.address, control: controlPort, video: videoPort, rules: rules, negotiated: negotiated)
     }
 
     func append(_ data: Data, codec: VideoCodec, keyframe: Bool) {
@@ -72,7 +73,8 @@ final class DeclaredJPEGOutput {
             self.keyframe = keyframe
         }
 
-        func connect(local: String, target: String, control: UInt16, video: UInt16, rules: DeclaredJPEGProtocol) {
+        func connect(local: String, target: String, control: UInt16, video: UInt16, rules: DeclaredJPEGProtocol,
+                     negotiated: ((DeclaredJPEGProtocol.Display?) -> Void)?) {
             queue.async { [self] in
                 report(CWL("正在连接自定义协议仪表…"))
                 do {
@@ -97,8 +99,12 @@ final class DeclaredJPEGOutput {
                     report(rules.udpControl == true
                         ? CWL("仪表 UDP 已就绪，等待应答 · {1}", [dimensions])
                         : CWL("仪表已连接 · {1}", [dimensions]))
+                    negotiated?(display)
                     keyframe()
-                } catch { fail(error) }
+                } catch {
+                    fail(error)
+                    negotiated?(nil)
+                }
             }
         }
 
