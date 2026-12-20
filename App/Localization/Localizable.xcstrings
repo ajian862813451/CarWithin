@@ -1,6 +1,61 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "收到九号仪表应答": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ninebot dashboard responded"
+          }
+        }
+      }
+    },
+    "根据 Wi-Fi 名称推荐": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Suggested by Wi-Fi name"
+          }
+        }
+      }
+    },
+    "发现仪表广播": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dashboard service found"
+          }
+        }
+      }
+    },
+    "请核对车型和尺寸。点击切换输出，保留原有自动启动设置。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check the model and size. Tap to change the output. Your auto-start setting stays the same."
+          }
+        }
+      }
+    },
+    "打开 App 或切换 Wi-Fi 时自动识别仪表。发现匹配的预设后，确认才会切换。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checks for dashboards when you open the app or change Wi-Fi networks. Confirm before switching presets."
+          }
+        }
+      }
+    },
     "副屏纯地图": {
       "extractionState": "manual",
       "localizations": {
@@ -25863,6 +25918,74 @@
         }
       }
     },
+    "从相册选择预设二维码": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose Preset QR Code from Photos"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从相册选择预设二维码"
+          }
+        }
+      }
+    },
+    "无法导入预设": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to Import Preset"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法导入预设"
+          }
+        }
+      }
+    },
+    "未识别到 GitHub 预设二维码，请选择清晰的原图。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No GitHub preset QR code found. Choose a clear original image."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未识别到 GitHub 预设二维码，请选择清晰的原图。"
+          }
+        }
+      }
+    },
+    "图片中有多个预设链接，请裁剪后只保留一个二维码。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multiple preset links found. Crop the image to show only one QR code."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图片中有多个预设链接，请裁剪后只保留一个二维码。"
+          }
+        }
+      }
+    },
     "扫描预设二维码": {
       "extractionState": "manual",
       "localizations": {
@@ -26794,6 +26917,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "调试模式已开启，正在保留更多诊断日志"
+          }
+        }
+      }
+    },
+    "五羊本田 NWZ150": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wuyang Honda NWZ150"
+          }
+        }
+      }
+    },
+    "停车后打开仪表手机互联页面，让 iPhone 加入仪表 Wi-Fi，结束五羊本田 App 的投屏后，在这里启动 CarPlay。此档沿用 NWG150 的 EasyConn/PXC 配置，初始画布 1024×600，实际尺寸由仪表协商。不同年款的仪表兼容性仍待验证。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "When parked, open the dashboard phone-link page, join the dashboard Wi-Fi on iPhone, stop the Wuyang Honda app casting, then start CarPlay here. This profile reuses the NWG150 EasyConn/PXC configuration with a 1024x600 initial canvas; actual size is negotiated by the dashboard. Compatibility across model years still needs verification."
+          }
+        }
+      }
+    },
+    "仪表触控回传": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dashboard touch relay"
+          }
+        }
+      }
+    },
+    "实验功能。仅在仪表支持触控回传时开启。副屏纯地图模式下暂停回传。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Experimental. Enable only if the dashboard sends touch events. Touch input is suspended in map-only mode."
           }
         }
       }

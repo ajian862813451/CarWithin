@@ -179,8 +179,29 @@ struct Ninebot43Smoke {
                 }
                 let verified = NinebotOutput.verifyInstrument(localIP: localAddress, targetIP: "127.0.0.1", mode: mode)
                 try require(verified == matchesCounter, "Unexpected instrument verification for \(mode)")
+                DispatchQueue.global().async {
+                    guard let probe = try? instrument.receive(), probe.count >= 16 else { return }
+                    var reply = acknowledgement(for: probe)
+                    if mode == .sevenInch {
+                        reply[3] = 5
+                        reply.append(contentsOf: [1, 0, 0, 0])
+                    }
+                    if !matchesCounter { reply[12] ^= 1 }
+                    try? instrument.reply(reply)
+                }
+                let detected = NinebotOutput.identifyInstrument(localIP: localAddress, targetIP: "127.0.0.1",
+                                                                jpeg: mode == .fourThreeInch)
+                try require(detected == (matchesCounter ? mode : nil), "Wrong dashboard hint for \(mode)")
             }
         }
+        let pending = NinebotOutput.DiscoveryProbe()
+        let borrowed = try pending.open(localIP: localAddress, targetIP: "127.0.0.1")
+        pending.cancel()
+        let rebound = try NinebotOutput.DiscoveryProbe().open(localIP: localAddress, targetIP: "127.0.0.1")
+        rebound.close()
+        borrowed.close()
+        let stale = try? pending.open(localIP: localAddress, targetIP: "127.0.0.1")
+        try require(stale == nil, "Cancelled identification cannot reclaim the projection port")
         print("PASS: Ninebot auto-start requires a matching control reply for each screen size")
     }
 
@@ -575,7 +596,8 @@ struct Ninebot43Smoke {
         while try control.hasDatagram(timeoutMilliseconds: 0) {
             try control.reply(acknowledgement(for: control.receive()))
         }
-        while try video.hasDatagram(timeoutMilliseconds: 0) { _ = try video.receive() }
+        // Drain whole frames so a paced JPEG cannot leave a fragment at the head of the queue.
+        while try video.hasDatagram(timeoutMilliseconds: 0) { _ = try receiveJPEG(from: video) }
         output.append(frame.data, codec: .h264, keyframe: true)
         let delayedMapDeadline = ProcessInfo.processInfo.systemUptime + 2
         var updated = false
@@ -613,7 +635,8 @@ struct Ninebot43Smoke {
             try control.reply(acknowledgement(for: probe))
         }
         try require(recoveryRequest.wait(timeout: .now()) == .timedOut, "Recovery continued after a decoded picture")
-        while try video.hasDatagram(timeoutMilliseconds: 0) { _ = try video.receive() }
+        // Drain whole frames so a paced JPEG cannot leave a fragment at the head of the queue.
+        while try video.hasDatagram(timeoutMilliseconds: 0) { _ = try receiveJPEG(from: video) }
         try verifyColorBars(in: receiveJPEG(from: video), mirrored: true)
 
         let finalProbe = try control.receive(timeoutMilliseconds: 2_000)
