@@ -4,6 +4,14 @@
 
 For release packages, checksums, and full release assets, see [GitHub Releases](https://github.com/xmz28/CarWithin/releases).
 
+## 1.2.2 Updates
+
+- Improves Wi-Fi address stabilization, startup recovery after network changes, and bounded control connection retry.
+- Adds automatic dashboard suggestions, preset QR import from Photos, negotiated source canvas and screen recovery improvements.
+- Updates selected Kove and Wuyang-Honda dashboards, adds experimental NWZ150 and optional touch return.
+- Experimental factory CarLink setup supports BLE network negotiation and Wi-Fi preset selection or updates. Vehicle video and reconnection require verification.
+- Version 1.2.1 (29) remains a prerelease. Initial startup after changing Wi-Fi can still require retry.
+
 ## 1.2.0 Updates
 
 - To show the navigation map on the external screen, stop projection and turn on Map only on secondary display below Display in CarPlay settings. The phone keeps the full touch interface. The main screen appears while waiting for the map or after the secondary stream disconnects.

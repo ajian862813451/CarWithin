@@ -120,8 +120,8 @@ for scope in ['project','target']:
             conditions = 'DEBUG ' if name == 'Debug' else ''
             settings.update({
                 'SWIFT_OPTIMIZATION_LEVEL': '-O', 'DEBUG_INFORMATION_FORMAT': 'dwarf',
-                'SWIFT_ACTIVE_COMPILATION_CONDITIONS': conditions + '$(CARLINK_DIRECT_SWIFT_FLAGS)',
-                'OTHER_LDFLAGS': '$(inherited) $(CARLINK_DIRECT_LINK_FLAGS)',
+                'SWIFT_ACTIVE_COMPILATION_CONDITIONS': conditions + '$(CARLINK_DIRECT_SWIFT_FLAGS) $(CARLINK_VEHICLE_SWIFT_FLAGS)',
+                'OTHER_LDFLAGS': '$(inherited) $(CARLINK_DIRECT_LINK_FLAGS) $(CARLINK_VEHICLE_LINK_FLAGS)',
             })
             base_configuration = f' baseConfigurationReference = {carlink_config};'
         configs.append(add(scope+name, 'isa = XCBuildConfiguration; name = '+name+';'+base_configuration+' buildSettings = {'+' '.join(f'{k} = {q(v)};' for k,v in settings.items())+'};'))

@@ -34,13 +34,24 @@
         }
       }
     },
-    "请核对车型和尺寸。点击切换输出，保留原有自动启动设置。": {
+    "仪表预设推荐": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Check the model and size. Tap to change the output. Your auto-start setting stays the same."
+            "value": "Dashboard presets"
+          }
+        }
+      }
+    },
+    "请选择与你的仪表尺寸相符的预设。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a preset that matches your dashboard size."
           }
         }
       }

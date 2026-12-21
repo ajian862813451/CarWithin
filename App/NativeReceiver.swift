@@ -146,6 +146,12 @@ final class NativeReceiver {
     var onTailingState: ((String) -> Void)?
     private let zxmoto = ZxMotoOutput()
     var onZxMotoState: ((String) -> Void)?
+    private lazy var carLinkVehicle = CarLinkVehicle(queue: queue)
+    enum VehicleEvent {
+        case authenticated, failure(String), status(String), pairing(CarLinkDirect.PairingRequest, UUID), endPairing
+    }
+    var onVehicleEvent: ((VehicleEvent) -> Void)?
+    private var vehicleEvents: ((VehicleEvent) -> Void)?
     private lazy var carLinkDirect = CarLinkDirect(queue: queue)
     private lazy var carLink = CarLinkRelay(queue: queue)
     var onCarLifeState: ((String) -> Void)?
@@ -237,9 +243,11 @@ final class NativeReceiver {
     func start(configuration: ReceiverConfiguration, identity: AccessoryIdentity, advertise: Bool = true,
                preferredViewer: UUID? = nil, requestNinebotNavigation: (() -> Void)? = nil) {
         let listening = onListening
+        let events = onVehicleEvent
         queue.async { [weak self] in
             guard let self else { return }
             self.stopOnQueue()
+            self.vehicleEvents = events
             let run = self.generation
             let begin: (ReceiverConfiguration) -> Void = { [weak self] configuration in
                 guard let self, self.generation == run else { return }
@@ -488,7 +496,25 @@ final class NativeReceiver {
                 self.carLife.start(targetAddress: configuration.carLifeAddress, width: configuration.width,
                                    height: configuration.height, fps: configuration.maxFPS)
             }
-            if let address = configuration.carLinkHeadUnitAddress, let localIP = ReceiverConfiguration.wifiIPv4Address() {
+            if let port = configuration.carLinkVehiclePort, let address = configuration.carLinkHeadUnitAddress {
+                let run = self.generation
+                let events = self.vehicleEvents
+                func notify(_ event: VehicleEvent) {
+                    DispatchQueue.main.async { events?(event) }
+                }
+                self.carLinkVehicle.onState = { notify(.status($0)) }
+                self.carLinkVehicle.onFailure = { notify(.failure($0)) }
+                self.carLinkVehicle.onAuthenticated = { notify(.authenticated) }
+                self.carLinkVehicle.onPairing = { request, id in
+                    notify(.pairing(request == .pin ? .pin : .replace, id))
+                }
+                self.carLinkVehicle.onPairingEnded = { notify(.endPairing) }
+                self.carLinkVehicle.onDiagnostic = { [weak self] in self?.log($0) }
+                self.carLinkVehicle.onTouches = { [weak self] in self?.touches(source: "carlink-vehicle", $0, run: run) }
+                self.carLinkVehicle.onControl = { [weak self] in self?.press($0) }
+                self.carLinkVehicle.onKeyframe = { [weak self] in self?.requestKeyFrame(reason: "CarLink") }
+                self.carLinkVehicle.start(headUnit: address, localIP: configuration.address, fps: configuration.maxFPS, authPort: port)
+            } else if let address = configuration.carLinkHeadUnitAddress, let localIP = ReceiverConfiguration.wifiIPv4Address() {
                 self.carLinkDirect.onState = { [weak self] status in
                     self?.log(status)
                     DispatchQueue.main.async { [weak self] in self?.onCarLinkState?(status) }
@@ -501,6 +527,7 @@ final class NativeReceiver {
                 }
                 self.carLinkDirect.onTouches = { [weak self] in self?.touches(source: "carlink-direct", $0) }
                 self.carLinkDirect.onControl = { [weak self] in self?.press($0) }
+                self.carLinkDirect.onLog = { [weak self] in self?.log($0) }
                 self.carLinkDirect.onKeyframe = { [weak self] in self?.requestKeyFrame(reason: CWL("CarLink 直连")) }
                 self.carLinkDirect.start(headUnit: address, localIP: localIP, fps: configuration.maxFPS)
             } else if configuration.carLinkHeadUnitAddress != nil {
@@ -607,7 +634,8 @@ final class NativeReceiver {
                     switch update {
                     case .ready:
                         self.log(CWL("收到控制连接"))
-                        if configuration.usesLocalIOS16Compatibility, self.generation == generation {
+                        if (configuration.usesLocalIOS16Compatibility || configuration.retriesLocalSourceAfterWiFiChange || configuration.carLinkVehiclePort != nil),
+                           self.generation == generation {
                             self.reportStartupMilestone(.controlTCP)
                         }
                         self.receive(connection, id: id, state: state, configuration: configuration, identity: identity)
@@ -645,7 +673,10 @@ final class NativeReceiver {
         }
     }
     func replyToCarLinkPairing(_ value: String, request: UUID) {
-        queue.async { [weak self] in self?.carLinkDirect.reply(value, to: request) }
+        queue.async { [weak self] in
+            if self?.vehicleEvents != nil { self?.carLinkVehicle.reply(value, to: request) }
+            else { self?.carLinkDirect.reply(value, to: request) }
+        }
     }
 
     func stop() { queue.async { [weak self] in self?.stopOnQueue() } }
@@ -825,6 +856,7 @@ final class NativeReceiver {
         declaredJPEG.stop()
         zxmoto.stop()
         carLinkDirect.stop()
+        if vehicleEvents != nil { carLinkVehicle.stop(); vehicleEvents = nil }
         carLink.stop()
         #if DEBUG
         diagnosticStarted = ProcessInfo.processInfo.systemUptime
@@ -969,7 +1001,8 @@ final class NativeReceiver {
                     if configuration.tailingSevenAddress != nil { self.tailingSeven.append(data, codec: codec) }
                     if configuration.zxmotoAddress != nil { self.zxmoto.append(data, codec: codec, keyframe: keyframe) }
                     if configuration.carLifeEnabled { self.carLife.append(data, codec: codec) }
-                    if configuration.carLinkHeadUnitAddress != nil { self.carLinkDirect.append(data, codec: codec) }
+                    if configuration.carLinkVehiclePort != nil { self.carLinkVehicle.append(data, codec: codec) }
+                    else if configuration.carLinkHeadUnitAddress != nil { self.carLinkDirect.append(data, codec: codec) }
                     if configuration.carLinkRelayAddress != nil { self.carLink.append(data, codec: codec) }
                 }
                 if configuration.externalMapEnabled {

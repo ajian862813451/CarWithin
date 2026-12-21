@@ -2,6 +2,21 @@ import XCTest
 @testable import TDSCarKitCore
 
 final class WiFiStartupTests: XCTestCase {
+    func testBrowserWaitsForStableAddressAcrossWiFiTransitions() {
+        var stability = WiFiStartupStability()
+        XCTAssertNil(stability.stableAddress("192.168.1.2", now: 0))
+        XCTAssertNil(stability.stableAddress("192.168.1.2", now: 2))
+        XCTAssertNil(stability.stableAddress("192.168.1.162", now: 2.5))
+        XCTAssertNil(stability.stableAddress("192.168.1.162", now: 5))
+        XCTAssertEqual(stability.stableAddress("192.168.1.162", now: 5.5), "192.168.1.162")
+        XCTAssertEqual(stability.lastChange, 2.5)
+        stability.invalidate()
+        XCTAssertNil(stability.stableAddress("192.168.1.162", now: 10))
+        XCTAssertNil(stability.stableAddress(nil, now: 20))
+        XCTAssertNil(stability.stableAddress("192.168.1.162", now: 21))
+        XCTAssertEqual(stability.stableAddress("192.168.1.162", now: 24), "192.168.1.162")
+    }
+
     func testDHCPAndReturnFromSettings() {
         let gate = WiFiStartup(now: 0, vehicle: false)
         for i in 0..<40 {

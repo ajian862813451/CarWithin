@@ -92,6 +92,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let transportProbeButton = UIButton(type: .system)
     private let orientationControl = ChoiceMenu(items: [CWL("横屏"), CWL("竖屏")])
     private let wifiPathMonitor = NWPathMonitor(requiredInterfaceType: .wifi)
+    private var browserWiFiStability = WiFiStartupStability()
+    private var lastWiFiPath: Network.NWPath?
     private var networkStartupTask: Task<Void, Never>?
     private var networkAttempt: WiFiStartup? {
         willSet { networkAttempt?.cancel() }
@@ -241,8 +243,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var instrumentProbe: NinebotOutput.DiscoveryProbe?
     private var instrumentScan: ZeehoDiscovery?
     private var instrumentNetwork = UUID()
-    private var lastSuggestion: (address: String, options: Set<Int>)?
-    private weak var instrumentPrompt: UIAlertController?
+    private var didShowInstrumentSuggestion = false
+    private weak var instrumentPrompt: UIViewController?
     private var instrumentAutoStartSuppressed: String?
     private var pendingWiFiStop = WiFiPendingStop()
     private var instrumentAutoStartGeneration = UUID()
@@ -583,12 +585,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var pausesLocalPreviewWhenInactive: Bool { outputMode == .zeehoSEPlus || outputMode == .zeehoAE4i || outputMode == .zeehoAE5i || outputMode == .zeehoAE6 || outputMode == .zeehoAE3 }
     /// NS125LA 实车上，关闭音频能力时 iPhone 没有请求视频流。
     private var audioRequiredForInstrument: Bool { outputMode == .sundiroNS125LA || outputMode == .zongshenRT150E || outputMode == .ufr150vvl || outputMode.motorcycleProfile?.pxcProfile.pxcVariant == .easyConnLegacy }
+    private var carLinkHandoff: CarLinkPreparedNetwork?
     private let carLinkHeadUnitAddressField = UITextField()
     private weak var carLinkPairingAlert: UIAlertController?
     private var manualCarLinkAddress: String {
         (carLinkHeadUnitAddressField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
     private var carLinkAddress: String {
+        if let carLinkHandoff { return carLinkHandoff.headUnitAddress }
         let manual = manualCarLinkAddress
         if !manual.isEmpty { return manual }
         let path = wifiPathMonitor.currentPath
@@ -1421,7 +1425,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.invalidateInstrumentScan()
-                if path.status != .satisfied { self.lastSuggestion = nil }
+                if self.lastWiFiPath != path {
+                    self.lastWiFiPath = path
+                    self.browserWiFiStability.invalidate()
+                }
+                _ = self.stableBrowserAddress(self.browserAddress)
                 self.refreshNetworkAddresses()
                 self.scheduleInstrumentSuggestion()
             }
@@ -1533,6 +1541,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func planDisplay(for screen: CarScreen?) -> DisplayPlan {
+        if carLinkHandoff != nil {
+            return DisplayPlan(width: 1280, height: 640, fps: 30, codec: .h264, iconWidthMM: CarPlayInfo.defaultWidthPhysicalMM)
+        }
         if let importedVehicle, importedVehicle.engine.usesDeclaredProtocol {
             let canvas = importedVehicle.initialCanvas()
             let icon = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
@@ -1999,7 +2010,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             config.zxmotoAddress = address.isEmpty ? outputMode.zxmotoPresetAddress : address
             config.zxmotoPort = UInt16(zxmotoPortField.text ?? "") ?? 11111
         }
-        if outputMode == .carLinkDirect { config.carLinkHeadUnitAddress = carLinkAddress }
+        if outputMode == .carLinkDirect {
+            config.carLinkHeadUnitAddress = carLinkAddress
+            config.carLinkVehiclePort = carLinkHandoff?.port
+        }
         config.carLifeEnabled = outputMode == .carLife
         let carLifeAddress = (carLifeAddressField.text ?? "").trimmingCharacters(in: .whitespaces)
         config.carLifeAddress = !config.carLifeEnabled || carLifeAddress.isEmpty ? nil : carLifeAddress
@@ -2218,7 +2232,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         } catch { passwordStatus.text = CWL("无法删除 Wi-Fi 预设：{1}", [String(describing: error.localizedDescription)]) }
     }
     private func saveSettings(_ config: ReceiverConfiguration) -> Bool {
-        let saveWiFi = needsNetworkDetails
+        let saveWiFi = needsNetworkDetails && carLinkHandoff == nil
         do { if saveWiFi { try WiFiCredentials.save(config.password, for: config.ssid) } }
         catch { statusLabel.text = CWL("无法安全保存 Wi-Fi 密码，请重试。"); return false }
         if saveWiFi {
@@ -2373,9 +2387,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         refreshNetworkAddresses()
         if outputMode == .carLinkDirect, modeControl.selectedSegmentIndex != 2 {
             let message: String?
-            if !CarLinkDirect.isAvailable {
+            if let handoff = carLinkHandoff, ReceiverConfiguration.wifiIPv4Address() != handoff.localAddress {
+                message = CWL("车机网络已变化，请重新连接。")
+            } else if carLinkHandoff == nil && !CarLinkDirect.isAvailable {
                 message = CWL("当前构建未包含 CarLink 直连组件。")
             } else if ReceiverConfiguration.wifiIPv4Address() == nil {
+                if modeControl.selectedSegmentIndex == 1 {
+                    waitForLocalNetwork(waitingForVehicle: false)
+                    return
+                }
                 message = CWL("请先加入 CarLink 车机可访问的 Wi-Fi。")
             } else if carLinkAddress.isEmpty {
                 message = CWL("未找到当前 Wi-Fi 的 IPv4 网关，请手动填写车机 IP。")
@@ -2392,7 +2412,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 return
             }
         }
-        let channel = UInt8(channelField.text ?? "") ?? 36
+        let channel = carLinkHandoff?.bootstrap.compatibleWiFiChannel ?? UInt8(channelField.text ?? "") ?? 36
         guard (1...196).contains(channel) else {
             revealSettings(); statusLabel.text = CWL("兼容信道请输入 1–196，或留空使用默认值 36。"); return
         }
@@ -2418,7 +2438,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             httpsPort = nil
         }
         let requiresWiFiCredentials = needsNetworkDetails
-        guard !requiresWiFiCredentials || openNetworkSwitch.isOn || !(passwordField.text ?? "").isEmpty else {
+        guard carLinkHandoff != nil || !requiresWiFiCredentials || openNetworkSwitch.isOn || !(passwordField.text ?? "").isEmpty else {
             stopVehicleProjection()
             statusLabel.text = CWL("请输入 Wi-Fi 密码；开放网络请选择“无密码”。")
             revealSettings(wifi: true); return
@@ -2453,8 +2473,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 waitForLocalNetwork(waitingForVehicle: waitingForVehicle)
                 return
             }
+            let settlesBrowserNetwork = usesBrowserWiFiStability
+            if settlesBrowserNetwork, stableBrowserAddress(address) == nil {
+                waitForLocalNetwork(waitingForVehicle: false)
+                return
+            }
             var config = ReceiverConfiguration(name: nameField.text ?? "CarWithin", address: address,
-                ssid: ssidField.text ?? "", password: password, wifiChannel: channel, audioEnabled: soundOutput != .phone || audioRequiredForInstrument,
+                ssid: carLinkHandoff?.bootstrap.ssid ?? ssidField.text ?? "", password: carLinkHandoff?.bootstrap.passphrase ?? password, wifiChannel: channel, audioEnabled: soundOutput != .phone || audioRequiredForInstrument,
                 videoOutputPort: outputPort, secureVideoOutputPort: httpsPort,
                 deviceID: ReceiverConfiguration.persistentDeviceID())
             if !restartingAutomatically {
@@ -2462,6 +2487,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 autoRestarts = 0; lightLevel = 0; reportedScreen = nil; primaryViewer = nil
                 browserBackgroundRecovery = .ready
                 instrumentSourceRecovery = nil
+            }
+            if settlesBrowserNetwork, let changed = browserWiFiStability.lastChange {
+                config.retriesLocalSourceAfterWiFiChange = networkRestartCount > 0 || startupAt - changed < 20
             }
             configureDisplay(&config)
             #if os(iOS) && !targetEnvironment(macCatalyst)
@@ -2497,6 +2525,38 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             UIApplication.shared.isIdleTimerDisabled = true
             let startupID = UUID()
             localStartupID = startupID
+            var gate = CarLinkSourceStartupGate(requiresAuthentication: config.carLinkVehiclePort != nil)
+            var preparedSource: ReceiverConfiguration?
+            let startSource: (UInt16) -> Void = { [weak self] port in
+                guard let self, self.running, self.localStartupID == startupID, var live = preparedSource else { return }
+                live.port = port
+                self.controlBrowser.start()
+                self.sameDevice.start(configuration: live, identity: identity)
+            }
+            if config.carLinkVehiclePort != nil {
+                receiver.onVehicleEvent = { [weak self] event in
+                    guard let self, self.running, self.localStartupID == startupID else { return }
+                    switch event {
+                    case .authenticated:
+                        self.carLinkHandoff?.pendingPIN?.clear()
+                        if let port = gate.authenticationSucceeded() { startSource(port) }
+                    case .failure(let message):
+                        self.stop()
+                        self.statusLabel.text = message
+                        self.updateCarLinkStatus(message)
+                    case .status(let message): self.updateCarLinkStatus(message)
+                    case .endPairing: self.carLinkPairingAlert?.dismiss(animated: true)
+                    case .pairing(let request, let id):
+                        if request == .pin,
+                           let vehicle = UserDefaults.standard.string(forKey: "cwVehicleLinkVehicleID").flatMap(UUID.init(uuidString:)),
+                           let pin = self.carLinkHandoff?.pendingPIN?.take(for: vehicle, now: ProcessInfo.processInfo.systemUptime) {
+                            self.receiver.replyToCarLinkPairing(pin, request: id)
+                        } else {
+                            self.presentCarLinkPairing(request, id: id)
+                        }
+                    }
+                }
+            }
             receiver.onProjectionVideoReady = { [weak self] in
                 guard let self, self.running, self.localStartupID == startupID else { return }
                 let elapsed = Int((ProcessInfo.processInfo.systemUptime - startupAt) * 1000)
@@ -2514,8 +2574,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                                    codec: live.videoCodec, iconWidthMM: live.widthPhysicalMM)
                     self.updateVideoAspect()
                 }
-                self.controlBrowser.start()
-                self.sameDevice.start(configuration: live, identity: identity)
+                preparedSource = live
+                if let ready = gate.listenerReady(port) { startSource(ready) }
             }
             prepareExternalOutput(configuration: config)
             let requestNinebotNavigation: (() -> Void)? = retriesNinebotNavigation && ninebotVehicle?.garage.selected != nil
@@ -2527,7 +2587,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             receiver.start(configuration: config, identity: identity, preferredViewer: primaryViewer,
                            requestNinebotNavigation: requestNinebotNavigation)
             beginVehicleProjection()
-            watchStartupAddress(address)
+            if config.carLinkVehiclePort == nil { watchStartupAddress(address) }
             return
         }
         guard let identity else { return }
@@ -2640,6 +2700,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         return outputMode.usesInstrumentWiFi ? ReceiverConfiguration.wifiIPv4Address() : browserAddress
     }
 
+    private var usesBrowserWiFiStability: Bool {
+        outputMode == .browser && UIDevice.current.userInterfaceIdiom == .phone
+    }
+
+    private func stableBrowserAddress(_ address: String?) -> String? {
+        browserWiFiStability.stableAddress(address, now: ProcessInfo.processInfo.systemUptime)
+    }
+
     private func refreshNetworkAddresses() {
         refreshBrowserAddressLabels()
     }
@@ -2664,7 +2732,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 guard !Task.isCancelled, let self, self.networkAttempt === gate, self.waitingForNetwork else { return }
                 let active = UIApplication.shared.applicationState == .active
                 let address = self.localCarPlayAddress
-                let step = gate.sample(now: ProcessInfo.processInfo.systemUptime, active: active, address: address)
+                let settled = self.usesBrowserWiFiStability ? self.stableBrowserAddress(address) : address
+                let step = gate.sample(now: ProcessInfo.processInfo.systemUptime, active: active, address: settled)
                 if step == .finished { return }
                 if step == .ready {
                     self.networkAttempt = nil
@@ -2721,9 +2790,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 guard !Task.isCancelled, let self, self.networkAttempt === gate,
                       self.running, !self.displayedVideo else { return }
                 self.refreshNetworkAddresses()
-                switch gate.sample(now: ProcessInfo.processInfo.systemUptime,
-                                   active: UIApplication.shared.applicationState == .active,
-                                   address: self.localCarPlayAddress) {
+                let address = self.localCarPlayAddress
+                let settled = self.usesBrowserWiFiStability ? self.stableBrowserAddress(address) : address
+                let canRestart = (address == nil || settled != nil) && UIApplication.shared.applicationState == .active
+                switch gate.sample(now: ProcessInfo.processInfo.systemUptime, active: canRestart, address: address) {
                 case .wait: continue
                 case .expired, .finished: self.networkAttempt = nil; return
                 case .ready: break
@@ -2759,6 +2829,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if !keepVehicleNavigation {
             antBMS.setReceiving(false)
         }
+        clearVehicleHandoff()
         localStartupID = nil
         receiver.onProjectionVideoReady = nil
         networkStartupTask?.cancel()
@@ -3034,6 +3105,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         pictureInPicture.awaitAutomaticStart()
     }
     @objc private func becameActive() {
+        _ = stableBrowserAddress(browserAddress)
         scheduleInstrumentSuggestion()
         refreshNetworkAddresses()
         refreshProjectionActivity()
@@ -3260,7 +3332,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
     @objc private func backgrounded() {
         invalidateInstrumentScan()
-        lastSuggestion = nil
         stopVogeTestPattern()
         instrumentAutoStartGeneration = UUID()
         instrumentAutoStartTimer?.invalidate(); instrumentAutoStartTimer = nil
@@ -3859,23 +3930,22 @@ extension ReceiverViewController {
         instrumentScan?.stop()
         instrumentScan = nil
         if let prompt = instrumentPrompt {
-            lastSuggestion = nil
             prompt.dismiss(animated: false)
             instrumentPrompt = nil
         }
     }
 
     private func scheduleInstrumentSuggestion(attempt: Int = 0) {
-        guard !running, !waitingForNetwork else { return }
+        guard !didShowInstrumentSuggestion, !running, !waitingForNetwork else { return }
         let network = instrumentNetwork
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + (attempt == 0 ? 0.25 : 1)) { [weak self] in
             guard let self, network == self.instrumentNetwork else { return }
             self.scanInstrument(attempt: attempt)
         }
     }
 
     private func scanInstrument(attempt: Int) {
-        guard !running, !waitingForNetwork, instrumentScan == nil, instrumentPrompt == nil,
+        guard !didShowInstrumentSuggestion, !running, !waitingForNetwork, instrumentScan == nil, instrumentPrompt == nil,
               modeControl.selectedSegmentIndex == 1, UIApplication.shared.applicationState == .active else { return }
         // Allow DHCP and any auto-start already in progress to finish. Never poll indefinitely.
         guard !instrumentAutoStartProbing, let local = ReceiverConfiguration.wifiIPv4Address(),
@@ -3896,37 +3966,35 @@ extension ReceiverViewController {
                 DispatchQueue.main.async { wifiHint = network.flatMap { InstrumentHint.named($0.ssid) } }
             }
         }
-        scan.start(timeout: 2) { [weak self, weak scan, weak presenter] results in
+        let presentResult: (NinebotOutput.Mode?, [InstrumentHint]) -> Void = { [weak self, weak scan, weak presenter] mode, hints in
             guard let self, let scan, self.instrumentScan === scan else { return }
-            guard self.canSuggest(network: network, local: local, original: original),
-                  presenter?.viewIfLoaded?.window != nil else {
-                self.invalidateInstrumentScan()
-                return
-            }
+            scan.stop()
+            self.instrumentScan = nil
+            self.instrumentProbe?.cancel()
+            self.instrumentProbe = nil
+            guard let presenter, presenter.viewIfLoaded?.window != nil, presenter.presentedViewController == nil,
+                  self.canSuggest(network: network, local: local, original: original) else { return }
+            self.showInstrumentSuggestions(mode: mode, hints: hints, wifi: wifiHint,
+                                           presenter: presenter, network: network, local: local, original: original)
+        }
+        scan.start(timeout: 2) { results in
             let hints = results.filter {
                 $0.port == Int(TailingPorts.ios.announcement) && $0.host != local &&
                     TailingDiscovery.isOnSameSubnet(localIP: local, peerIP: $0.host)
             }.compactMap(InstrumentHint.advertised)
-            let target = InstrumentHint.heartbeatTarget(localIP: local)
-            let name = wifiHint
-            let probe = NinebotOutput.DiscoveryProbe()
-            self.instrumentProbe = probe
-            DispatchQueue.global(qos: .utility).async {
-                var reply: NinebotOutput.Mode?
-                if hints.isEmpty, let target, TailingDiscovery.isOnSameSubnet(localIP: local, peerIP: target.host) {
-                    reply = NinebotOutput.identifyInstrument(localIP: local, targetIP: target.host, jpeg: target.jpeg, discovery: probe)
-                }
-                let mode = reply
-                DispatchQueue.main.async { [weak self, weak scan, weak presenter] in
-                    guard let self, let scan, self.instrumentScan === scan else { return }
-                    self.instrumentScan = nil
-                    self.instrumentProbe = nil
-                    guard let presenter, presenter.viewIfLoaded?.window != nil, presenter.presentedViewController == nil,
-                          self.canSuggest(network: network, local: local, original: original) else { return }
-                    self.showInstrumentSuggestions(mode: mode, hints: hints, wifi: name,
-                                                   presenter: presenter, network: network, local: local, original: original)
-                }
-            }
+            presentResult(nil, hints)
+        }
+
+        // The UDP check only contacts a known peer and requires a matching reply.
+        // Run it alongside Bonjour so Ninebot need not wait for its timeout.
+        guard let target = InstrumentHint.heartbeatTarget(localIP: local),
+              TailingDiscovery.isOnSameSubnet(localIP: local, peerIP: target.host) else { return }
+        let probe = NinebotOutput.DiscoveryProbe()
+        instrumentProbe = probe
+        DispatchQueue.global(qos: .utility).async {
+            guard let mode = NinebotOutput.identifyInstrument(localIP: local, targetIP: target.host,
+                                                              jpeg: target.jpeg, discovery: probe) else { return }
+            DispatchQueue.main.async { presentResult(mode, []) }
         }
     }
 
@@ -3945,23 +4013,30 @@ extension ReceiverViewController {
             }
         }
         guard !options.isEmpty, !options.contains(outputMode) else { return }
-        let ids = Set(options.map(\.rawValue))
-        guard lastSuggestion?.address != local || lastSuggestion?.options != ids else { return }
-        lastSuggestion = (local, ids)
-        let title = mode != nil ? CWL("收到九号仪表应答") : hints.isEmpty ? CWL("根据 Wi-Fi 名称推荐") : CWL("发现仪表广播")
-        let sheet = UIAlertController(title: title, message: CWL("请核对车型和尺寸。点击切换输出，保留原有自动启动设置。"), preferredStyle: .actionSheet)
-        for option in options {
-            sheet.addAction(UIAlertAction(title: option.title, style: .default) { [weak self] _ in
-                guard let self, self.canSuggest(network: network, local: local, original: original) else { return }
-                self.instrumentPrompt = nil
-                self.headUnitOutput.selectedSegmentIndex = option.menuIndex
-                self.headUnitOutputChanged()
-            })
+        guard !didShowInstrumentSuggestion else { return }
+        let source = mode != nil ? CWL("收到九号仪表应答") : hints.isEmpty ? CWL("根据 Wi-Fi 名称推荐") : CWL("发现仪表广播")
+        let page = SettingsPageController(title: CWL("仪表预设推荐")) { [weak self] in
+            let rows = options.map { option in
+                SettingsRow.action(option.title, icon: ("gauge.with.dots.needle.67percent", .systemBlue)) { [weak self] in
+                    guard let self, self.canSuggest(network: network, local: local, original: original) else { return }
+                    self.instrumentPrompt?.dismiss(animated: true)
+                    self.instrumentPrompt = nil
+                    self.headUnitOutput.selectedSegmentIndex = option.menuIndex
+                    self.headUnitOutputChanged()
+                }
+            }
+            return [SettingsSection(source, footer: CWL("请选择与你的仪表尺寸相符的预设。"), rows)]
         }
-        sheet.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
-        sheet.popoverPresentationController?.sourceView = presenter.view
-        sheet.popoverPresentationController?.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY, width: 1, height: 1)
-        self.instrumentPrompt = sheet
+        page.navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in
+            self?.instrumentPrompt?.dismiss(animated: true)
+        })
+        let sheet = UINavigationController(rootViewController: page)
+        sheet.modalPresentationStyle = .pageSheet
+        sheet.sheetPresentationController?.detents = options.count <= 2 ? [.medium(), .large()] : [.large()]
+        sheet.sheetPresentationController?.prefersGrabberVisible = true
+        didShowInstrumentSuggestion = true
+        instrumentPrompt = sheet
+        log("已推荐仪表预设：\(source)，候选 \(options.count) 项")
         presenter.present(sheet, animated: true)
     }
 
@@ -5478,9 +5553,72 @@ extension ReceiverViewController {
         ]
     }
 
+    private func clearVehicleHandoff() {
+        receiver.onVehicleEvent = nil
+        carLinkHandoff?.pendingPIN?.clear()
+        carLinkHandoff?.bootstrapConnection.stop()
+        carLinkHandoff = nil
+    }
+
+    private func openVehicleSetup() {
+        guard outputMode == .carLinkDirect, !running, !waitingForNetwork, !CarLinkVehicle.isRetiring else {
+            updateCarLinkStatus(CWL("请先停止当前连接，稍后再试。"))
+            return
+        }
+        guard CarLinkVehicle.isAvailable, identity != nil else {
+            updateCarLinkStatus(CWL("请检查车机组件和本机身份配置。"))
+            return
+        }
+        invalidateInstrumentScan()
+        let setup = CarLinkSetupViewController(onLog: { [weak self] line in self?.log(line) })
+        setup.onNetworkReceived = { [weak self] network in
+            guard let self, self.outputMode == .carLinkDirect, !self.running, !self.waitingForNetwork else { return }
+            self.selectCarLinkWiFiPreset(network)
+        }
+        setup.onPrepared = { [weak self] result in
+            guard let self, self.outputMode == .carLinkDirect, !self.running, !self.waitingForNetwork,
+                  ReceiverConfiguration.wifiIPv4Address() == result.localAddress else {
+                result.pendingPIN?.clear()
+                result.bootstrapConnection.stop()
+                self?.updateCarLinkStatus(CWL("车机网络已变化，请重新连接。"))
+                return
+            }
+            self.carLinkHandoff = result
+            self.modeControl.selectedSegmentIndex = 1
+            self.toggleReceiver()
+            if !self.running { self.clearVehicleHandoff() }
+        }
+        let nav = UINavigationController(rootViewController: setup)
+        nav.isModalInPresentation = true
+        (settingsNavigation?.topViewController ?? self).present(nav, animated: true)
+    }
+
+    private func selectCarLinkWiFiPreset(_ network: CarLinkNetworkBootstrap) {
+        let existingChannel = WiFiPresetStore.presets().first { $0.ssid == network.ssid }?.channel
+        let channel = network.compatibleWiFiChannel ?? existingChannel ?? 36
+        let saved: Bool
+        do {
+            try WiFiCredentials.save(network.passphrase, for: network.ssid)
+            saved = true
+        } catch {
+            saved = false
+        }
+
+        WiFiPresetStore.upsert(ssid: network.ssid, channel: channel, isOpen: false)
+        applyWiFiPreset(WiFiPreset(ssid: network.ssid, channel: channel, isOpen: false))
+        passwordField.text = network.passphrase
+        if !saved {
+            passwordStatus.text = CWL("Wi-Fi 密码未能保存，本次连接仍可使用。")
+        }
+        log(CWL("已选中 CarLink Wi-Fi 预设。"))
+    }
+
     private func carLinkDirectSections() -> [SettingsSection] {
         [
-            SettingsSection(HeadUnitOutput.carLinkDirect.title, footer: CWL("使用车机热点时可以留空。共用路由器时请填写车机 IP。自动取得的网关地址仅用于尝试连接。"), [
+            SettingsSection(CWL("原厂车机（实验）"), footer: CWL("适用于启源 A07 类车机。停车后按提示完成蓝牙配对和 Wi-Fi 连接，使用 1280×640 画面。"), [
+                .action(CWL("蓝牙搜索并连接车机"), icon: ("antenna.radiowaves.left.and.right", .systemBlue)) { [weak self] in self?.openVehicleSetup() }
+            ]),
+            SettingsSection(CWL("局域网直连"), footer: CWL("使用车机热点时可以留空。共用路由器时请填写车机 IP。自动取得的网关地址仅用于尝试连接。"), [
                 .field(CWL("车机 IP 地址"), carLinkHeadUnitAddressField, placeholder: CWL("留空使用 Wi-Fi 网关")),
                 .info(manualCarLinkAddress.isEmpty ? CWL("Wi-Fi 网关（自动）") : CWL("连接地址"),
                        carLinkAddress.isEmpty ? CWL("未取得 IPv4 地址") : carLinkAddress)

@@ -69,3 +69,28 @@ struct WiFiPendingStop {
         return true
     }
 }
+
+
+
+// Track the usable address separately from the startup attempt. A first DHCP
+// address can be followed by a different address on the same subnet.
+struct WiFiStartupStability {
+    private var address: String?
+    private var since: Double?
+    private(set) var lastChange: Double?
+
+    mutating func invalidate() {
+        address = nil
+        since = nil
+    }
+
+    mutating func stableAddress(_ address: String?, now: Double) -> String? {
+        if self.address != address || since == nil {
+            self.address = address
+            since = now
+            lastChange = now
+        }
+        guard let address, let since, now - since >= 3 else { return nil }
+        return address
+    }
+}

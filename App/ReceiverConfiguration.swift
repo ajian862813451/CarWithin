@@ -18,6 +18,7 @@ struct ReceiverConfiguration {
     var browserAudio = false
     var externalMapEnabled = false
     var usesLocalIOS16Compatibility = false
+    var retriesLocalSourceAfterWiFiChange = false
     var airPlayStreamID: UUID?
     var rightHandDrive = false
     var videoOutputPort: UInt16?
@@ -61,6 +62,8 @@ struct ReceiverConfiguration {
     var zxmotoPort: UInt16 = 11111
     var tailingPhoneInfo: TailingPhoneInfo?
     var carLinkHeadUnitAddress: String?
+    // Only a fresh BLE handoff selects the factory head-unit transport.
+    var carLinkVehiclePort: UInt16?
 
     static func validCarLinkAddress(_ address: String) -> Bool {
         var parsed = in_addr()
