@@ -135,13 +135,14 @@ final class CfmotoOutput {
         private var usesFreshVideoRecovery: Bool {
             profile.pxcVariant == .ns150gx25 || profile.requiresFreshVideoAfterCodecFailure
         }
+        private var recoversStalledPull: Bool {
+            profile.pxcVariant != .ufr150vvl
+        }
         private var pendingUFRFrames: [CVPixelBuffer] = []
         private lazy var compositor = CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
         private var lastKeyframe = -Double.infinity
-        private var lastDecodedAt: TimeInterval?
-        private var lastPullRefresh = -Double.infinity
-        private var missingEncodeSince: TimeInterval?
-        private var lastCodecFailure = -Double.infinity
+        private var pullWatchdog = PullStallWatchdog()
+        private var codecCooldown = CodecCooldownRecovery()
         private var status = ""
 
         init(queue: DispatchQueue, localAddress: String, targetAddress: String, phone: TailingPhoneInfo,
@@ -274,6 +275,7 @@ final class CfmotoOutput {
                         var nextFrame = ProcessInfo.processInfo.systemUptime
                         let respondsToEveryPull = profile.pxcVariant.respondsToEveryPull
                         let usesPacedFrameReplies = usesFreshVideoRecovery
+                        let recoversStalledPull = self.recoversStalledPull
                         let interval = 1.0 / Double(effectiveFps)
                         while active {
                             try conn.checkHealth()
@@ -283,10 +285,11 @@ final class CfmotoOutput {
                             }
                             if respondsToEveryPull { try conn.waitForH264Request() }
                             let ready = queue.sync {
-                                if profile.requiresFreshVideoAfterCodecFailure {
+                                let hasImage = profile.pxcVariant == .ufr150vvl ? !pendingUFRFrames.isEmpty : latest != nil
+                                if recoversStalledPull && (respondsToEveryPull || !hasImage) {
                                     refreshStalledPull(at: ProcessInfo.processInfo.systemUptime)
                                 }
-                                return profile.pxcVariant == .ufr150vvl ? !pendingUFRFrames.isEmpty : latest != nil
+                                return hasImage
                             }
                             if usesPacedFrameReplies {
                                 if !ready {
@@ -314,11 +317,15 @@ final class CfmotoOutput {
                             }
                             guard active else { break }
                             let result = queue.sync { () -> H264EncodedFrame? in
-                                guard active, let image = nextImage() else { return nil }
+                                guard active else { return nil }
                                 let now = ProcessInfo.processInfo.systemUptime
+                                if recoversStalledPull && !respondsToEveryPull {
+                                    refreshStalledPull(at: now)
+                                }
+                                guard let image = nextImage() else { return nil }
                                 let frame = encode(image, at: now, forceKeyframe: first)
-                                if profile.requiresFreshVideoAfterCodecFailure {
-                                    missingEncodeSince = frame == nil ? (missingEncodeSince ?? now) : nil
+                                if recoversStalledPull {
+                                    pullWatchdog.recordEncodeOutcome(succeeded: frame != nil, at: now)
                                 }
                                 return frame
                             }
@@ -330,8 +337,16 @@ final class CfmotoOutput {
                                     try conn.checkHealth()
                                     Thread.sleep(forTimeInterval: 0.05)
                                     recovered = queue.sync {
+                                        let now = ProcessInfo.processInfo.systemUptime
+                                        if recoversStalledPull {
+                                            refreshStalledPull(at: now)
+                                        }
                                         guard let image = nextImage() else { return nil }
-                                        return encode(image, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: true)
+                                        let frame = encode(image, at: now, forceKeyframe: true)
+                                        if recoversStalledPull {
+                                            pullWatchdog.recordEncodeOutcome(succeeded: frame != nil, at: now)
+                                        }
+                                        return frame
                                     }
                                 }
                                 guard let recovered else { throw TailingError.timeout("等待 H.264 编码画面") }
@@ -637,21 +652,47 @@ final class CfmotoOutput {
         // Some encoders silently drop frames across a screen lock. Only recover
         // while the instrument is still pulling. Keep isolated drops harmless.
         private func refreshStalledPull(at now: TimeInterval) {
-            if let since = missingEncodeSince, now - since >= 2 {
-                missingEncodeSince = nil
+            let evaluation = pullWatchdog.evaluatePull(
+                at: now,
+                waitingForIDR: waitingForIDR,
+                canRebuildCodec: codecCooldown.canRebuild(at: now)
+            )
+            if evaluation.rebuildEncoder {
                 encoder?.invalidate()
                 encoder = nil
                 lock.withLock { encoded = nil }
                 lastKeyframe = -.infinity
                 onLog("\(profile.label) 连续未编码出画面，重建编码器")
             }
-            guard let lastDecodedAt, now - lastDecodedAt >= 5, now - lastPullRefresh >= 5 else { return }
-            lastPullRefresh = now
+            guard evaluation.requestKeyframe else { return }
             // Static maps may legitimately produce no new frames. Keep the last
             // image until a new IDR arrives instead of blanking the display.
             lastKeyframe = -.infinity
             requestKeyframe()
             onLog("\(profile.label) 仪表持续拉帧，已请求刷新视频源")
+        }
+
+        private func requestKeyframeAfterCooldown(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+            handleCooldownKeyframeAction(codecCooldown.keyframeAction(at: now))
+        }
+
+        private func handleCooldownKeyframeAction(_ action: CodecCooldownRecovery.KeyframeAction) {
+            switch action {
+            case .requestNow:
+                lastKeyframe = -.infinity
+                requestKeyframe()
+            case .coalesced:
+                break
+            case let .scheduleAfter(delay: delay, token: token):
+                queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    guard let self, self.lock.withLock({ !self.cancelled && self.acceptingFrames }) else { return }
+                    let now = ProcessInfo.processInfo.systemUptime
+                    let stillNeeded = self.waitingForIDR || (self.usesFreshVideoRecovery && self.latest == nil)
+                    if let next = self.codecCooldown.fireScheduledKeyframe(token: token, at: now, stillNeeded: stillNeeded) {
+                        self.handleCooldownKeyframeAction(next)
+                    }
+                }
+            }
         }
 
         private func nextImage() -> CVPixelBuffer? {
@@ -674,8 +715,9 @@ final class CfmotoOutput {
                     }
                     if waitingForIDR {
                         guard parameters.isComplete, keyframe, !picture.isEmpty else { return }
-                        guard ProcessInfo.processInfo.systemUptime - lastCodecFailure >= 0.5 else {
-                            requestKeyframe()
+                        let now = ProcessInfo.processInfo.systemUptime
+                        guard codecCooldown.canRebuild(at: now) else {
+                            requestKeyframeAfterCooldown(at: now)
                             return
                         }
                         decoder?.invalidate()
@@ -688,6 +730,7 @@ final class CfmotoOutput {
                                 self.lock.withLock { self.decodeError = error }
                             })
                         waitingForIDR = false
+                        codecCooldown.markRecovered()
                     }
                     guard let decoder, !picture.isEmpty else { return }
                     try decoder.decode(AnnexB.lengthPrefixed(picture),
@@ -709,7 +752,7 @@ final class CfmotoOutput {
                             }
                         } else {
                             latest = image
-                            lastDecodedAt = ProcessInfo.processInfo.systemUptime
+                            pullWatchdog.recordDecodedFrame(at: ProcessInfo.processInfo.systemUptime)
                         }
                     }
                 } catch {
@@ -719,7 +762,7 @@ final class CfmotoOutput {
                     waitingForIDR = true
                     discardStaleFrame()
                     logCodecFailure("解码", error)
-                    requestKeyframe()
+                    requestKeyframeAfterCooldown()
                 }
             }
         }
@@ -728,7 +771,7 @@ final class CfmotoOutput {
             autoreleasepool {
                 do {
                     if encoder == nil {
-                        guard now - lastCodecFailure >= 0.5 else { return nil }
+                        guard codecCooldown.canRebuild(at: now) else { return nil }
                         let level = [.ns150la, .easyConnLegacy].contains(profile.pxcVariant) ? kVTProfileLevel_H264_Baseline_3_1 : kVTProfileLevel_H264_Baseline_AutoLevel
                         encoder = try H264Encoder(width: encodeWidth, height: encodeHeight,
                                                   fps: effectiveFps, bitrate: effectiveBitrate, profileLevel: level) { [weak self] result in
@@ -756,8 +799,11 @@ final class CfmotoOutput {
                     encoder = nil
                     lastKeyframe = -.infinity
                     lock.withLock { encoded = nil }
-                    if discardStaleFrame() { requestKeyframe() }
+                    let discarded = discardStaleFrame()
                     logCodecFailure("编码", error)
+                    if discarded || waitingForIDR {
+                        requestKeyframeAfterCooldown()
+                    }
                     return nil
                 }
             }
@@ -803,9 +849,9 @@ final class CfmotoOutput {
         }
 
         private func logCodecFailure(_ stage: String, _ error: Error) {
-            let now = ProcessInfo.processInfo.systemUptime
-            if now - lastCodecFailure > 4 { onLog("\(profile.label)\(stage)恢复：\(error.localizedDescription)") }
-            lastCodecFailure = now
+            if codecCooldown.recordFailure(at: ProcessInfo.processInfo.systemUptime) {
+                onLog("\(profile.label)\(stage)恢复：\(error.localizedDescription)")
+            }
         }
 
         private func reportVideoSubmitted() {
