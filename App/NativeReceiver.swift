@@ -97,10 +97,7 @@ final class NativeReceiver {
     }
     #endif
     // forceKeyFrame state: throttled sends, resent every second until a keyframe arrives.
-    private var keyframeWantedSince: DispatchTime?
-    private var keyframeLastSent: DispatchTime?
-    private var keyframeAttempts = 0
-    private var keyframeReason = ""
+    private var keyframeSchedule = KeyframeRequestSchedule()
     private var touchSlots = TouchSlots(count: CarPlayInfo.touchContacts)
     private var displaySize: (width: Int, height: Int)?
     private var nightMode: Bool?
@@ -768,15 +765,24 @@ final class NativeReceiver {
         }
     }
     private func requestKeyFrameOnQueue(reason: String) {
-        let now = DispatchTime.now()
-        if keyframeWantedSince == nil { keyframeWantedSince = now; keyframeAttempts = 0; keyframeReason = reason }
-        // 250 ms throttle: several viewers recovering together share one request.
-        if let last = keyframeLastSent, now.uptimeNanoseconds - last.uptimeNanoseconds < 250_000_000 { return }
-        sendKeyFrameRequest()
+        let now = DispatchTime.now().uptimeNanoseconds
+        switch keyframeSchedule.request(reason: reason, nowNanoseconds: now) {
+        case .coalesced:
+            return
+        case .sendNow:
+            sendKeyFrameRequest()
+        case let .sendAfter(nanoseconds: delay, requestID: requestID):
+            let run = generation
+            queue.asyncAfter(deadline: .now() + .nanoseconds(Int(clamping: delay))) { [weak self] in
+                guard let self, self.generation == run,
+                      self.keyframeSchedule.consumeScheduledThrottle(requestID: requestID) else { return }
+                self.sendKeyFrameRequest()
+            }
+        }
     }
     private func sendKeyFrameRequest(to previous: CarPlayMediaSession? = nil) {
         guard usesKoveVideoLifecycle else { sendLegacyKeyFrameRequest(); return }
-        guard let request = keyframeWantedSince else { return }
+        guard keyframeSchedule.isWanted else { return }
         let source = koveVideoSource.currentSource
         let available = sessions.values.compactMap(\.media).filter {
             $0.hasEventChannel && (source == nil || $0.videoSourceID == source)
@@ -784,48 +790,44 @@ final class NativeReceiver {
         // A browser can request an IDR before video SETUP. Prefer a live screen once
         // available; a scheduled retry belongs only to the original RTSP session.
         guard let media = previous ?? available.first(where: \.videoSourceActive) ?? available.first,
-              available.contains(where: { $0 === media }) else { return }
-        keyframeAttempts += 1
-        keyframeLastSent = .now()
+              available.contains(where: { $0 === media }),
+              let attempt = keyframeSchedule.beginAttempt(nowNanoseconds: DispatchTime.now().uptimeNanoseconds) else { return }
         guard media.requestKeyFrame() else { return }
-        if keyframeAttempts == 1 { log(CWL("已请求关键帧（{1}）", [String(describing: keyframeReason)])) }
-        guard keyframeAttempts < 8 else {
-            log(CWL("iPhone 未响应关键帧请求（已重试 {1} 次），等待自然关键帧", [String(describing: keyframeAttempts)]))
-            keyframeWantedSince = nil; return
+        if attempt.number == 1 { log(CWL("已请求关键帧（{1}）", [String(describing: keyframeSchedule.reason)])) }
+        guard attempt.number < KeyframeRequestSchedule.maximumAttempts else {
+            log(CWL("iPhone 未响应关键帧请求（已重试 {1} 次），等待自然关键帧", [String(describing: attempt.number)]))
+            keyframeSchedule.abandonAfterMaximumAttempts(); return
         }
         let run = generation, screenID = media.videoSourceID
         queue.asyncAfter(deadline: .now() + 1) { [weak self, weak media] in
             guard let self, let media, media.videoSourceID == screenID,
-                  self.generation == run, self.keyframeWantedSince == request,
+                  self.generation == run, self.keyframeSchedule.canRetry(requestID: attempt.requestID),
                   self.koveVideoSource.currentSource == source else { return }
             self.sendKeyFrameRequest(to: media)
         }
     }
     private func sendLegacyKeyFrameRequest() {
-        guard keyframeWantedSince != nil else { return }
-        guard let media = sessions.values.first(where: { $0.media?.hasEventChannel == true })?.media else { return }
-        keyframeAttempts += 1
-        keyframeLastSent = .now()
+        guard keyframeSchedule.isWanted else { return }
+        guard let media = sessions.values.first(where: { $0.media?.hasEventChannel == true })?.media,
+              let attempt = keyframeSchedule.beginAttempt(nowNanoseconds: DispatchTime.now().uptimeNanoseconds) else { return }
         guard media.requestKeyFrame() else { return }
-        if keyframeAttempts == 1 { log(CWL("已请求关键帧（{1}）", [String(describing: keyframeReason)])) }
-        guard keyframeAttempts < 8 else {
-            log(CWL("iPhone 未响应关键帧请求（已重试 {1} 次），等待自然关键帧", [String(describing: keyframeAttempts)]))
-            keyframeWantedSince = nil; return
+        if attempt.number == 1 { log(CWL("已请求关键帧（{1}）", [String(describing: keyframeSchedule.reason)])) }
+        guard attempt.number < KeyframeRequestSchedule.maximumAttempts else {
+            log(CWL("iPhone 未响应关键帧请求（已重试 {1} 次），等待自然关键帧", [String(describing: attempt.number)]))
+            keyframeSchedule.abandonAfterMaximumAttempts(); return
         }
         // A second recovery signal may have already sent a newer request.
         // Only the latest successful send should schedule the next retry.
-        let run = generation, request = keyframeWantedSince, sent = keyframeLastSent
+        let run = generation
         queue.asyncAfter(deadline: .now() + 1) { [weak self] in
-            guard let self, self.generation == run, self.keyframeWantedSince == request,
-                  self.keyframeLastSent == sent else { return }
+            guard let self, self.generation == run,
+                  self.keyframeSchedule.canRetry(requestID: attempt.requestID, sendToken: attempt.sendToken) else { return }
             self.sendLegacyKeyFrameRequest()
         }
     }
     private func keyframeArrived() {
-        guard let since = keyframeWantedSince else { return }
-        keyframeWantedSince = nil
-        let ms = (DispatchTime.now().uptimeNanoseconds - since.uptimeNanoseconds) / 1_000_000
-        log(CWL("关键帧已到达（{1} ms，{2} 次请求）", [String(describing: ms), String(describing: keyframeAttempts)]))
+        guard let arrival = keyframeSchedule.arrived(nowNanoseconds: DispatchTime.now().uptimeNanoseconds) else { return }
+        log(CWL("关键帧已到达（{1} ms，{2} 次请求）", [String(describing: arrival.elapsedMilliseconds), String(describing: arrival.attempts)]))
     }
     private static func containsRandomAccess(_ accessUnit: Data, codec: VideoCodec) -> Bool {
         (try? AnnexB.units(in: accessUnit))?.contains { codec.isRandomAccess($0) } ?? false
@@ -864,7 +866,7 @@ final class NativeReceiver {
         diagnosticFrames = 0; diagnosticBytes = 0; diagnosticPreviousArrival = nil
         diagnosticGap = 0; diagnosticWork = 0; diagnosticMainDelay = 0; diagnosticMainWork = 0
         #endif
-        localSkipping = false; keyframeWantedSince = nil; keyframeLastSent = nil; keyframeAttempts = 0
+        localSkipping = false; keyframeSchedule.reset()
         touchSlots.reset()
         for connection in connections.values { connection.cancel() }
         connections.removeAll()
@@ -1042,7 +1044,7 @@ final class NativeReceiver {
                     media.onVideoSourceState = { [weak self, weak media, weak state] source, active in
                         guard let self, let media, let state, self.generation == run, state.media === media else { return }
                         if active {
-                            self.keyframeWantedSince = nil; self.keyframeLastSent = nil
+                            self.keyframeSchedule.reset()
                             let token = self.koveVideoSource.begin(source)
                             let address = configuration.motorcycleAddress ?? ""
                             let target = address.isEmpty ? MotorcycleProfile.kove450RRManIsland2.defaultAddress : address
@@ -1065,7 +1067,7 @@ final class NativeReceiver {
                                     }
                                 })
                         } else if let token = self.koveVideoSource.end(source) {
-                            self.keyframeWantedSince = nil; self.keyframeLastSent = nil
+                            self.keyframeSchedule.reset()
                             self.motorcycle.stop(koveReason: "CarPlay source ended")
                             self.log("KOVE450RR source video ended; closed cluster sockets and discarded cached picture")
                             DispatchQueue.main.async { [weak self] in
