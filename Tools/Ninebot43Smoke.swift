@@ -258,6 +258,29 @@ struct Ninebot43Smoke {
         try require(transportRecovered.wait(timeout: .now() + 1) == .success,
                     "4.3-inch RTCP did not notify video-source recovery")
 
+        let ready = DispatchSemaphore(value: 0)
+        let paused = DispatchSemaphore(value: 0)
+        output.start(localAddress: localAddress, targetAddress: "127.0.0.1", mode: .fourThreeInch,
+                     onState: { _ in }, onLog: {
+                         if $0.contains("收到 RTCP") { ready.signal() }
+                         if $0.contains("UDP 暂停") { paused.signal() }
+                     }, requestKeyframe: {},
+                     currentWiFiAddress: { localAddress },
+                     onTransportRecovered: { _ in transportRecovered.signal() })
+        var manual = Data()
+        for _ in 0..<3 {
+            manual = try instrument.receive(timeoutMilliseconds: 2_000)
+            try instrument.reply(acknowledgement(for: manual))
+            if ready.wait(timeout: .now() + 0.3) == .success { break }
+        }
+        try require(paused.wait(timeout: .now() + 5) == .success, "No RTCP timeout in manual Wi-Fi mode")
+        while try instrument.hasDatagram(timeoutMilliseconds: 50) { _ = try instrument.receive() }
+        let rebound = try instrument.receive(timeoutMilliseconds: 2_500)
+        try require(rebound != manual, "4.3-inch rebind reused the previous heartbeat")
+        try instrument.reply(acknowledgement(for: rebound))
+        try require(transportRecovered.wait(timeout: .now() + 1) == .success,
+                    "4.3-inch Wi-Fi projection must recover without a BLE callback")
+
         let wifi = SimulatedWiFiAddress()
         wifi.current = localAddress
         output.start(localAddress: "192.0.2.1", targetAddress: "127.0.0.1", mode: .fiveInch,
@@ -286,7 +309,7 @@ struct Ninebot43Smoke {
         try require(afterBrokenPipe.count >= 16, "Missing new 5-inch heartbeat after EPIPE")
         try instrument.reply(acknowledgement(for: afterBrokenPipe))
         try require(transportRecovered.wait(timeout: .now() + 1) == .success, "5-inch output did not reopen the broken socket")
-        print("PASS: 4.3-inch waits for BLE; 5-inch reconnects after address loss, same-address rejoin and a broken UDP socket")
+        print("PASS: 4.3-inch respects BLE gating and recovers in manual Wi-Fi mode; 5-inch reconnects after address loss, same-address rejoin and a broken UDP socket")
     }
 
     private static func testFiveInchFirstReply(localAddress: String, frame: H264EncodedFrame) throws {

@@ -4,6 +4,13 @@
 
 For release packages, checksums, and full release assets, see [GitHub Releases](https://github.com/xmz28/CarWithin/releases).
 
+## iOS 1.3.0 (31)
+
+- Improved recovery when a dashboard freezes after returning to the Home Screen or locking the phone. If Wi-Fi returns without new CarPlay frames, the app attempts to restore the video source.
+- Improved reconnection for the CFMOTO 500SR, Ninebot 4.3-inch and ZEEHO AE2. The ZXMOTO 820R now renegotiates the video format and starts with a keyframe.
+- Fixed a stall at the buffer edge in the browser compatibility player. Added Traditional Chinese, Japanese and Italian interfaces.
+- [Methods and results (Chinese)](docs/ios-1.3.0-recovery.md)
+
 ## 1.2.2 Updates
 
 - Improves Wi-Fi address stabilization, startup recovery after network changes, and bounded control connection retry.

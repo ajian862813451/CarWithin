@@ -327,7 +327,9 @@ final class NinebotOutput {
             origin = now
             waitingForRecoveryReply = true
             if usesJPEG {
-                counter = .max
+                // A new BLE navigation session starts at zero. For a Wi-Fi-only
+                // rebind continue the counter to reject delayed acknowledgements.
+                if waitsForNavigationAfterLoss { counter = .max }
                 jpegPacketizer = NinebotJPEGPacketizer()
             }
             recoveryNeedsNavigation = false
@@ -469,8 +471,7 @@ final class NinebotOutput {
             guard let video, let control else { return }
             do {
                 if now >= nextHeartbeat {
-                    if !usesJPEG || waitsForNavigationAfterLoss,
-                       let currentWiFiAddress, currentWiFiAddress() != boundAddress {
+                    if let currentWiFiAddress, currentWiFiAddress() != boundAddress {
                         beginTransportRecovery("Wi-Fi 地址已断开或改变", needsNavigation: needsNavigationForRecovery)
                         return
                     }
@@ -572,7 +573,8 @@ final class NinebotOutput {
                         return
                     }
                     guard now - lastReply < Self.replyTimeout else {
-                        if waitsForNavigationAfterLoss {
+                        // A manual Wi-Fi projection can recover without a BLE navigation request.
+                        if currentWiFiAddress != nil {
                             beginTransportRecovery("4.3 寸 RTCP 超时", needsNavigation: needsNavigationForRecovery)
                             return
                         }
@@ -687,7 +689,7 @@ final class NinebotOutput {
 
         private func handleTransportError(_ error: Error) {
             let linkTimedOut = (error as? NinebotKCPVideo.Failure) == .noAcknowledgement
-            if (!usesJPEG || waitsForNavigationAfterLoss), currentWiFiAddress != nil,
+            if currentWiFiAddress != nil,
                linkTimedOut || (error as? NinebotSocketError)?.requiresRebind == true {
                 beginTransportRecovery(error.localizedDescription, needsNavigation: needsNavigationForRecovery)
             } else {

@@ -119,11 +119,21 @@ struct CodecCooldownRecovery {
     }
 
     private(set) var lastFailure: TimeInterval = -.infinity
+    private var transitionUntil: TimeInterval = -.infinity
     private var scheduledDeadline: TimeInterval?
     private var retryToken: UInt64 = 0
 
+    // An anticipated background transition is not a codec failure. Use the same
+    // retry timer so a later real failure can postpone the single pending IDR.
+    mutating func beginBackgroundTransition(at now: TimeInterval) -> KeyframeAction {
+        transitionUntil = now + Self.cooldownSeconds
+        return keyframeAction(at: now)
+    }
+
+    private var rebuildAt: TimeInterval { max(transitionUntil, lastFailure + Self.cooldownSeconds) }
+
     func canRebuild(at now: TimeInterval) -> Bool {
-        now - lastFailure >= Self.cooldownSeconds
+        now >= rebuildAt
     }
 
     @discardableResult
@@ -138,7 +148,7 @@ struct CodecCooldownRecovery {
             scheduledDeadline = nil
             return .requestNow
         }
-        let readyAt = lastFailure + Self.cooldownSeconds
+        let readyAt = rebuildAt
         if let existing = scheduledDeadline, existing >= readyAt {
             return .coalesced
         }
@@ -163,6 +173,8 @@ struct CodecCooldownRecovery {
 
 /// Tracks stalled instrument frame pulls across iOS screen lock transitions.
 struct PullStallWatchdog {
+    private var firstWait: TimeInterval?
+    private var openingRequests = 0
     private(set) var lastDecodedAt: TimeInterval?
     private(set) var lastPullRefresh: TimeInterval = -.infinity
     private(set) var missingEncodeSince: TimeInterval?
@@ -173,6 +185,8 @@ struct PullStallWatchdog {
     }
 
     mutating func recordDecodedFrame(at now: TimeInterval) {
+        firstWait = nil
+        openingRequests = 0
         lastDecodedAt = now
     }
 
@@ -196,11 +210,94 @@ struct PullStallWatchdog {
                 shouldRefresh = now - lastDecodedAt >= 5 && now - lastPullRefresh >= 5
             }
         } else {
-            shouldRefresh = false
+            // A lost first IDR has no lastDecodedAt. Start the clock only once
+            // the dashboard is ready. Never spend the retry budget during cooldown.
+            if firstWait == nil { firstWait = now }
+            let delay: TimeInterval = openingRequests == 0 ? 1 : (openingRequests == 1 ? 2 : 5)
+            shouldRefresh = canRebuildCodec && openingRequests < 5
+                && now - max(firstWait ?? now, lastPullRefresh) >= delay
+            if shouldRefresh { openingRequests += 1 }
         }
         if shouldRefresh {
             lastPullRefresh = now
         }
         return Evaluation(rebuildEncoder: rebuildEncoder, requestKeyframe: shouldRefresh)
+    }
+}
+
+/// CarPlay can deliver the SPS and PPS separately before the first IDR.
+/// An instrument joining later needs all three, even if it missed the setup packet.
+struct H264OpeningFrame {
+    private var parameters = VideoParameterSets(codec: .h264)
+
+    mutating func accept(_ data: Data) -> Data? {
+        guard let ranges = try? AnnexB.unitRanges(in: data) else { return nil }
+        var hasIDR = false
+        var picture = [Range<Int>]()
+        for range in ranges {
+            let byte = data[range.lowerBound]
+            if VideoCodec.h264.parameterSet(firstByte: byte) != nil {
+                guard range.count <= 65535 else { return nil }
+                parameters.absorb(data.subdata(in: range))
+            } else {
+                if VideoCodec.h264.isRandomAccess(firstByte: byte) { hasIDR = true }
+                picture.append(range)
+            }
+        }
+        guard hasIDR, parameters.isComplete, let body = try? AnnexB.annexB(picture, in: data) else { return nil }
+        var output = Data()
+        for unit in parameters.ordered {
+            output.append(contentsOf: [0, 0, 0, 1])
+            output.append(unit)
+        }
+        output.append(body)
+        return output
+    }
+}
+
+/// Tracks a single local projection. An idle map is never evidence of a lost link.
+/// A new dashboard handshake or a return to the original network starts a probe.
+struct InstrumentLinkMonitor {
+    enum Action: Equatable { case none, requestPicture, restart }
+    private var address: String?
+    private var lostAt: TimeInterval?
+    private var probeAt: TimeInterval?
+    private var expired = false
+
+    init(address: String) { self.address = address }
+
+    mutating func check(address current: String?, now: TimeInterval, lastPicture: TimeInterval?,
+                        handshake: Bool = false) -> Action {
+        guard !expired else { return .none }
+        guard let current else {
+            if lostAt == nil { lostAt = now }
+            address = nil
+            probeAt = nil
+            return .none
+        }
+        if let lostAt, now - lostAt >= 180 {
+            expired = true
+            return .none
+        }
+        let returned = address != current
+        address = current
+        lostAt = nil
+        // Never restart an initial connection that has not produced a picture.
+        guard let lastPicture else { return .none }
+        if let probeAt {
+            if lastPicture > probeAt {
+                self.probeAt = nil
+            } else if !returned {
+                // Duplicate socket notifications must not postpone the deadline.
+                guard now - probeAt >= 3 else { return .none }
+                self.probeAt = nil
+                return .restart
+            }
+        }
+        if handshake || returned {
+            probeAt = now
+            return .requestPicture
+        }
+        return .none
     }
 }

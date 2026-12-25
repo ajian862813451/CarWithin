@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
-  "revision": 2026122101,
-  "updated_at": "2026-12-21",
+  "revision": 2026122501,
+  "updated_at": "2026-12-25",
   "supporters": [
     {
       "id": "s0001",
@@ -1617,6 +1617,46 @@
       "id": "s0392",
       "name": "÷",
       "color": "green"
+    },
+    {
+      "id": "s0393",
+      "name": "**兴",
+      "color": "standard"
+    },
+    {
+      "id": "s0394",
+      "name": "**雨",
+      "color": "standard"
+    },
+    {
+      "id": "s0396",
+      "name": "**恺",
+      "color": "green"
+    },
+    {
+      "id": "s0397",
+      "name": "*鹏",
+      "color": "purple"
+    },
+    {
+      "id": "s0398",
+      "name": "*洋",
+      "color": "gold"
+    },
+    {
+      "id": "s0399",
+      "name": "**苒",
+      "color": "blue"
+    },
+    {
+      "id": "s0402",
+      "name": "ぬぬ🌴",
+      "color": "green"
+    },
+    {
+      "id": "s0403",
+      "name": "辉.",
+      "color": "green"
     }
   ],
   "contributors": [
@@ -1645,7 +1685,7 @@
       "github": "SDDW007"
     }
   ],
-  "updated_through": "2026-12-21T10:21:00+08:00",
+  "updated_through": "2026-12-25T14:50:00+08:00",
   "ember_supporter_ids": [
     "s0173",
     "s0200",

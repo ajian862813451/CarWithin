@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.md) · [Website](https://www.carwithin.top/) · [Download](#download-and-install) · [Check compatibility](#dashboard-compatibility) · [Quick start](#quick-start) · [Report an issue](https://github.com/xmz28/CarWithin/issues)
 
-[![Platform: iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](#download-and-install) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3d9966)](#download-and-install) [![Status: released](https://img.shields.io/badge/status-released-brightgreen)](#quick-start) [![iOS 1.2.2](https://img.shields.io/badge/iOS-v1.2.2-3366cc)](https://github.com/xmz28/CarWithin/releases/tag/v1.2.2) [![Android 1.2.1](https://img.shields.io/badge/Android-v1.2.1-278461)](https://github.com/xmz28/CarWithin/releases/tag/android-v1.2.1) [![AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-7357ac)](LICENSE)
+[![Platform: iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](#download-and-install) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3d9966)](#download-and-install) [![Status: released](https://img.shields.io/badge/status-released-brightgreen)](#quick-start) [![iOS 1.3.0](https://img.shields.io/badge/iOS-v1.3.0-3366cc)](https://github.com/xmz28/CarWithin/releases/tag/v1.3.0) [![Android 1.2.1](https://img.shields.io/badge/Android-v1.2.1-278461)](https://github.com/xmz28/CarWithin/releases/tag/android-v1.2.1) [![AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-7357ac)](LICENSE)
 
 **CarWithin brings navigation and music to your phone or a compatible dashboard.** Run CarPlay on your iPhone, in a browser or on a wireless CarLife head unit. Android receives CarLife on the same phone and supports touch input and Wi-Fi Direct dashboard streaming.
 
@@ -10,7 +10,7 @@
 
 | Platform | Package | Release notes | Source |
 | --- | --- | --- | --- |
-| iOS / iPadOS 16+ | [IPA](https://github.com/xmz28/CarWithin/releases/download/v1.2.2/CarWithin-1.2.2-unsigned.ipa) | [1.2.2 (30)](https://github.com/xmz28/CarWithin/releases/tag/v1.2.2) | [tar.gz](https://github.com/xmz28/CarWithin/releases/download/v1.2.2/CarWithin-1.2.2-source.tar.gz) |
+| iOS / iPadOS 16+ | [IPA](https://github.com/xmz28/CarWithin/releases/download/v1.3.0/CarWithin-1.3.0-unsigned.ipa) | [1.3.0 (31)](https://github.com/xmz28/CarWithin/releases/tag/v1.3.0) | [tar.gz](https://github.com/xmz28/CarWithin/releases/download/v1.3.0/CarWithin-1.3.0-source.tar.gz) |
 | Android 8+ | [APK](https://github.com/xmz28/CarWithin/releases/download/android-v1.2.1/CarWithin-Android-1.2.1.apk) | [1.2.1 (13)](https://github.com/xmz28/CarWithin/releases/tag/android-v1.2.1) | [ZIP](https://github.com/xmz28/CarWithin/releases/download/android-v1.2.1/CarWithin-Android-1.2.1-source.zip) |
 
 **iOS** requires signing. Reuse your bundle ID and compatible signing credentials for upgrades. **Android** needs a compatible provider such as Xiaomi CarWith or Baidu CarLife+.
@@ -22,7 +22,7 @@
 
 ### iPhone / iPad
 
-- Download `CarWithin-1.2.2-unsigned.ipa` under Assets, then sign and install it with your sideloading tool. **When updating, reuse the same bundle ID and a compatible signing setup** so saved Wi-Fi presets and vehicle pairings are preserved.
+- Download `CarWithin-1.3.0-unsigned.ipa` under Assets, then sign and install it with your sideloading tool. **When updating, reuse the same bundle ID and a compatible signing setup** so saved Wi-Fi presets and vehicle pairings are preserved.
 - Requires iOS/iPadOS 16.0+ on arm64. On-device CarPlay, audio, and background behavior are not fully tested on iOS 16.x. CarWithin uses private iOS interfaces, so compatibility may need re-verification after an OS update.
 
 ### Android
@@ -33,15 +33,28 @@
 
 [![Release](https://img.shields.io/github/v/release/xmz28/CarWithin?label=release)](https://github.com/xmz28/CarWithin/releases/latest)
 
-**iOS 1.2.2**
+**iOS 1.3.0 (31)**
 
-- Improves local CarPlay startup after switching Wi-Fi, with address stabilization and bounded retry while waiting for the control connection.
-- Detects compatible dashboards on the current Wi-Fi and suggests a preset once per app launch, requiring confirmation before switching.
-- Adds QR import from Photos and negotiated canvas selection, and improves screen, lock-screen, Kove and Wuyang-Honda recovery.
-- Experimental factory-head-unit CarLink connection obtains hotspot credentials via BLE and selects or updates Wi-Fi presets. Vehicle video and reconnection still need validation.
-- For earlier releases, see the [release changelog](CHANGELOG.en.md).
+- Improved recovery when a dashboard freezes after returning to the Home Screen or locking the phone. If Wi-Fi returns without new CarPlay frames, the app attempts to restore the video source.
+- Improved reconnection for the CFMOTO 500SR, Ninebot 4.3-inch and ZEEHO AE2. The ZXMOTO 820R now renegotiates the video format and starts with a keyframe.
+- Fixed a stall at the buffer edge in the browser compatibility player. Added Traditional Chinese, Japanese and Italian interfaces.
+- [Version history](CHANGELOG.en.md)
 
 </details>
+
+## Does the map update when Wi-Fi returns?
+
+We fixed a freeze on some dashboards when switching apps. A dashboard can acknowledge a connection while still showing the last intersection. **iOS 1.3.0** checks for fresh CarPlay frames. Enable background keep-alive and let the iPhone rejoin the dashboard’s Wi-Fi when you return.
+
+We projected from a real iPhone to a Mac emulating the dashboard. With the app in the background, we interrupted the connection and froze the old video source. The Mac decoded both streams to check whether a page change appeared on the dashboard.
+
+| Development build test | Result |
+| --- | --- |
+| 69 built-in presets | All 69 showed changing pictures again. We confirmed 135 of 138 page changes in the first pass. Three lacked a reference frame. |
+| Six presets, 12 min 15 s each | All 18 simulated outages of 8, 35 and 60 seconds recovered in the background. |
+| Wi-Fi switched off and on in iPhone Settings | One retest each with CFMOTO 500SR, Ninebot 7-inch and ZEEHO AE2 Pro recovered without reopening the app. |
+
+The receiver was a Mac. Dashboard firmware, Bluetooth wake-up and network conditions can affect real vehicles. [Methods and results (Chinese)](docs/ios-1.3.0-recovery.md)
 
 ![CarWithin connection diagram showing playback on iPhone and output to a browser, wireless CarLife, compatible dashboards, or experimental AirPlay.](docs/images/carwithin-connections-en.png)
 

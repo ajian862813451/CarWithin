@@ -73,6 +73,14 @@ final class PxcConnection: @unchecked Sendable {
     private var targetIP: String
     private var probePort: UInt16 = Port.probe
     private var discoveryPackage: String?
+    // Session-local only. Keep discovered ports and package names together.
+    struct NegotiatedEndpoint {
+        let localIP: String
+        let address: String
+        let port: UInt16
+        let package: String?
+    }
+    private(set) var negotiatedEndpoint: NegotiatedEndpoint?
     private let packageOverride: String?
     private let discoversEasyConn: Bool
     private let variant: Variant
@@ -254,7 +262,7 @@ final class PxcConnection: @unchecked Sendable {
         try captureConfiguration(body).size
     }
 
-    func start() throws {
+    func start(previous: NegotiatedEndpoint? = nil) throws {
         #if canImport(OpenCfMotoCore)
         if let legacy { try legacy.start(); return }
         #endif
@@ -263,7 +271,13 @@ final class PxcConnection: @unchecked Sendable {
         #endif
         if discoversEasyConn {
             // NS150LA and NS150GX (2025) hotspots use the fixed PXC probe port without mDNS.
-            if !variant.skipsEasyConnDiscovery, let endpoint = EasyConnDiscovery.find(
+            if variant == .standardHeartbeat, let previous, previous.localIP == localIP,
+               !previous.address.isEmpty, targetIP.isEmpty || targetIP == previous.address {
+                targetIP = previous.address
+                probePort = previous.port
+                discoveryPackage = previous.package
+                log("\(dashboard) 优先重连上次协商成功的仪表地址")
+            } else if !variant.skipsEasyConnDiscovery, let endpoint = EasyConnDiscovery.find(
                 expected: targetIP.isEmpty ? nil : targetIP, decodesVogeTXT: variant == .voge250RR),
                 variant != .nwt150Pro2025 || TailingDiscovery.isOnSameSubnet(localIP: localIP, peerIP: endpoint.address) {
                 targetIP = endpoint.address; probePort = endpoint.port; discoveryPackage = endpoint.package
@@ -315,6 +329,7 @@ final class PxcConnection: @unchecked Sendable {
             }
         }
         try checkLocked()
+        negotiatedEndpoint = NegotiatedEndpoint(localIP: localIP, address: targetIP, port: probePort, package: discoveryPackage)
         log("\(dashboard) 媒体协商完成，\(negotiated.width)×\(negotiated.height)@\(negotiated.fps)，等待仪表逐帧请求")
     }
 
@@ -508,9 +523,9 @@ final class PxcConnection: @unchecked Sendable {
                 condition.unlock()
                 if !current { return }
             }
-            // 已启用保活或 NWT150 Pro 的档位在活动视频链路收到 EOF 时也需要重连。
-            let failOnClose = (port == variant.reverseMediaPorts.video
-                && (variant.respondsToEveryPull || ((variant.sendsControlHeartbeat || variant == .nwt150Pro2025) && isCurrentVideo(socket))))
+            // A closed active pull socket cannot deliver another request. Do not
+            // wait ten seconds for a pull timeout or react to an unused duplicate.
+            let failOnClose = (port == variant.reverseMediaPorts.video && isCurrentVideo(socket))
                 || (port == Port.control && variant.sendsControlHeartbeat && hasHeartbeat(for: socket))
             if let tailing = error as? TailingError, case .closed = tailing,
                !failOnClose || isClosed { return }

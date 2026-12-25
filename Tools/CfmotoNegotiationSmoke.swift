@@ -653,6 +653,17 @@ func pxcPullSession(identity: TailingIdentity, variant: PxcConnection.Variant) t
         try ns150gxExpect(try connection.requestMirrorPage(), "NS125LA manual request")
         try checkFront()
         try ns150gxExpect(try !connection.requestMirrorPage(), "duplicate manual request")
+        video.close()
+        let deadline = Date().addingTimeInterval(1.5)
+        var lostVideo = false
+        while Date() < deadline {
+            do { try connection.checkHealth() }
+            catch let cause as TailingError { lostVideo = cause.isTransportInterruption; break }
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        try ns150gxExpect(lostVideo, "NS125LA video EOF should wake session before pull timeout")
+        try ns150gxExpect(!TailingError.protocolFailure("rejected").isTransportInterruption, "no retry on rejection")
+        try ns150gxExpect(TailingError.system("write", EPIPE).isTransportInterruption, "retry broken pipe")
         connection.close()
         try ns150gxExpect(try !connection.requestMirrorPage(), "manual request after close")
         print("PASS: NS125LA manual mirror page, duplicate suppression and close")

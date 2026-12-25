@@ -311,7 +311,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private var supportsNinebotVehicle: Bool {
-        offersNinebotVehicleAutoWake && ninebotVehicleAutoWakeSwitch.isOn
+        #if DEBUG
+        if InstrumentLab.current != nil { return false }
+        #endif
+        return offersNinebotVehicleAutoWake && ninebotVehicleAutoWakeSwitch.isOn
     }
 
     private var retriesNinebotNavigation: Bool {
@@ -528,6 +531,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         var cfmoto: Bool { self == .cfmoto5 || self == .cfmoto62 }
         var eylink: Bool { self == .zxmoto820r }
         var isTailing: Bool { self == .tailing || self == .tailingSeven || self == .declaredProtocol }
+        var recoveryInstrument: NativeReceiver.ReconnectingInstrument? {
+            guard usesInstrumentWiFi else { return nil }
+            if ninebotMode != nil { return .ninebot }
+            if let zeehoProfile { return zeehoProfile == .zeeho62 ? .zeeho62 : .zeeho }
+            if cfmoto || self == .cfmoto800MTX || self == .cfmoto500SR { return .cfmoto }
+            return .other
+        }
         var usesInstrumentWiFi: Bool { motorcycleProfile != nil || cfmoto || eylink || isTailing || isZXMoto || zeehoProfile != nil || ninebotMode != nil }
     }
     private var airPlayStreamID: UUID?
@@ -811,10 +821,18 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         zeehoKeyResumeAfterColdStart()
         runPendingProjectionCommand()
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            #if DEBUG
+            if InstrumentLab.current != nil { return }
+            #endif
             self?.checkForUpdates(manual: false)
             self?.checkForVehiclePresetUpdates()
         }
         #if DEBUG
+        if !launchedTransportTest, let lab = InstrumentLab.current {
+            launchedTransportTest = true
+            runInstrumentLab(lab)
+            return
+        }
         if !launchedTransportTest, ProcessInfo.processInfo.arguments.contains("--test-same-device-transport") {
             launchedTransportTest = true
             revealSettings()
@@ -1175,29 +1193,25 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self.browserBackgroundRecovery = .ready
             self.log(CWL("浏览器回连后已恢复 CarPlay 视频源"))
         }
-        receiver.onFirstInstrumentVideo = { [weak self] in
-            guard let self, self.running, let instrument = self.instrumentSourceRecovery else { return }
+        receiver.onFirstInstrumentVideo = { [weak self] startup in
+            guard let self, self.running, self.localStartupID == startup, let instrument = self.instrumentSourceRecovery else { return }
             self.instrumentSourceRecovery = nil
             self.instrumentRecoveryDeferred = false
+            #if DEBUG
+            InstrumentLab.current?.send("sourceRestored")
+            #endif
             if instrument == .ninebot {
                 self.log(CWL("九号回连后已恢复 CarPlay 视频源"))
             } else {
                 self.log("\(instrument.name)回连后已恢复 CarPlay 视频源")
             }
         }
-        receiver.onStaleInstrumentSource = { [weak self] instrument in
-            guard let self, self.running, self.instrumentSourceRecovery == nil else { return }
-            switch instrument {
-            case .ninebot:
-                guard self.outputMode.ninebotMode != nil else { return }
-            case .zeeho62:
-                guard self.outputMode == .zeeho else { return }
-            case .cfmoto:
-                guard self.outputMode.cfmoto || self.outputMode == .cfmoto800MTX else { return }
-            }
+        receiver.onStaleInstrumentSource = { [weak self] instrument, startup in
+            guard let self, self.running, self.localStartupID == startup, self.instrumentSourceRecovery == nil else { return }
+            guard self.outputMode.recoveryInstrument == instrument else { return }
             let reason = instrument == .ninebot
-                ? CWL("九号仪表已回连，正在恢复 CarPlay 视频源")
-                : "\(instrument.name)仪表已回连，正在恢复 CarPlay 视频源"
+                ? CWL("九号仪表网络已恢复，正在恢复 CarPlay 视频源")
+                : "\(instrument.name)仪表网络已恢复，正在恢复 CarPlay 视频源"
             if UIApplication.shared.applicationState == .active || self.keepAlive.isRunning {
                 self.instrumentSourceRecovery = instrument
                 self.restartCarPlay(reason: reason, preservingBackgroundAudio: self.keepAlive.isRunning, recoveringInstrument: instrument)
@@ -1374,7 +1388,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         receiver.onInstrumentRecoveryExpired = { [weak self] instrument in
             guard let self, self.running,
                   (instrument == .cfmoto && self.outputMode.cfmoto) ||
-                  (instrument == .zeeho62 && self.outputMode == .zeeho) else { return }
+                  ((instrument == .zeeho62 || instrument == .zeeho) && self.outputMode.zeehoProfile != nil) else { return }
             self.stop(allowInstrumentAutoRestart: true)
         }
         bluetooth.onFailure = { [weak self] message in
@@ -1453,6 +1467,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             name: AVAudioSession.routeChangeNotification, object: nil)
         updateTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             self?.logInstrumentFootprint()
+            #if DEBUG
+            if InstrumentLab.current != nil { return }
+            #endif
             self?.checkForUpdates(manual: false)
             self?.checkForVehiclePresetUpdates()
         }
@@ -1927,6 +1944,74 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let plan = planDisplay(for: targetScreen)
         return CGFloat(plan.height) / CGFloat(plan.width)
     }
+    #if DEBUG
+    private func runInstrumentLab(_ lab: InstrumentLab) {
+        guard let mode = HeadUnitOutput(rawValue: lab.preset), mode.usesInstrumentWiFi,
+              !running else { return }
+        let wire: String
+        var size = (width: 1024, height: 600, fps: 30)
+        guard mode != .declaredProtocol, let index = HeadUnitOutput.menuOrder.firstIndex(of: mode) else { return }
+        let title = mode.title
+        if let profile = mode.motorcycleProfile {
+            size = (profile.width, profile.height, profile.fps)
+            switch profile.transport {
+            case .easyConn:
+                let p = profile.pxcProfile
+                size = (p.width, p.height, p.fps)
+                wire = mode == .zontes150D ? "pxc107" : "pxc"
+            case .shouqu:
+                wire = mode == .shouqu62 ? "sqpush" : "sq"
+                if mode == .shouqu { size = (480, 208, 5) }
+            case .yunmo: wire = "yunmo"
+            case .erya: wire = mode == .kove650 ? "erya264" : "eryajpeg"
+            case .kove450RRH264: wire = "isle"
+            case .kove800XEY: wire = "ey"
+            case .kove24: wire = "reverse"
+            case .thinkerRide: wire = "thinkerLab"
+            }
+        } else if let profile = mode.zeehoProfile {
+            size = (profile.panelSize.width, profile.panelSize.height, 30)
+            wire = "zeeho"
+        } else if mode.cfmoto {
+            let p = mode == .cfmoto5 ? CfmotoProfile.fiveInch : .sixInch
+            size = (p.width, p.height, p.fps)
+            wire = "pxc"
+        } else {
+            switch mode {
+            case .ninebot: wire = "rtp"; size = (848, 480, 30)
+            case .ninebot43: wire = "jpeg"; size = (480, 272, 10)
+            case .ninebotSeven: wire = "kcp"; size = (1024, 600, 25)
+            case .tailing: wire = "tailing"; size = (480, 272, 10)
+            case .tailingSeven: wire = "reverse"
+            case .zxmoto820r: wire = "ey"; size = (800, 368, 30)
+            case .zxmoto25, .zxmoto26: wire = "ey"; size = (800, 384, 30)
+            default: return
+            }
+        }
+        modeControl.selectedSegmentIndex = 1
+        headUnitOutput.selectedSegmentIndex = index
+        keepAliveSwitch.isOn = true
+        instrumentAutoStartSwitch.isOn = false
+        refreshVideoOutputSummary()
+        lab.begin(title: title, transport: wire, width: size.width, height: size.height, fps: size.fps,
+                  motion: { [weak self] control in
+                      guard let self, self.running else { return }
+                      self.receiver.press(control)
+                  }, state: { [weak self] in
+                      guard let self, self.running else { return "stopped" }
+                      return self.keepAlive.isPlaying ? "playing" : "silentStopped"
+                  }, finish: { [weak self] in
+                      if let self, self.running || self.waitingForNetwork { self.stop() }
+                  })
+        guard identity != nil else { lab.send("noIdentity"); return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            guard let self, !self.running, self.outputMode == mode else { return }
+            self.toggleReceiver()
+            lab.send(self.running ? "start" : "notStarted")
+        }
+    }
+    #endif
+
     private func configureDisplay(_ config: inout ReceiverConfiguration) {
         let screen = targetScreen
         let plan = planDisplay(for: screen)
@@ -2232,6 +2317,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         } catch { passwordStatus.text = CWL("无法删除 Wi-Fi 预设：{1}", [String(describing: error.localizedDescription)]) }
     }
     private func saveSettings(_ config: ReceiverConfiguration) -> Bool {
+        #if DEBUG
+        if InstrumentLab.current != nil { return true }
+        #endif
         let saveWiFi = needsNetworkDetails && carLinkHandoff == nil
         do { if saveWiFi { try WiFiCredentials.save(config.password, for: config.ssid) } }
         catch { statusLabel.text = CWL("无法安全保存 Wi-Fi 密码，请重试。"); return false }
@@ -2492,6 +2580,27 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 config.retriesLocalSourceAfterWiFiChange = networkRestartCount > 0 || startupAt - changed < 20
             }
             configureDisplay(&config)
+            #if DEBUG
+            if let lab = InstrumentLab.current {
+                guard lab.preset == outputMode.rawValue, outputMode.usesInstrumentWiFi,
+                      importedVehicle == nil, outputMode != .declaredProtocol else { return }
+                if config.zeehoAddress != nil { config.zeehoAutomaticAddress = false; config.zeehoAddress = lab.host }
+                if config.motorcycleAddress != nil { config.motorcycleAddress = lab.host }
+                if outputMode.motorcycleProfile?.transport == .thinkerRide {
+                    // Synthetic lab accessory. Never connect to a saved peripheral in this mode.
+                    config.motorcycleBluetoothID = lab.mockPeripheralID
+                }
+                if config.cfmotoAddress != nil { config.cfmotoAddress = lab.host }
+                if config.ninebotAddress != nil { config.ninebotAddress = lab.host }
+                if config.tailingAddress != nil { config.tailingAddress = lab.host }
+                if config.tailingSevenAddress != nil { config.tailingSevenAddress = lab.host }
+                if config.eylinkAddress != nil { config.eylinkAddress = lab.host }
+                if config.zxmotoAddress != nil { config.zxmotoAddress = lab.host; config.zxmotoPort = 11111 }
+                config.eryaVideoPort = 11111
+                config.eryaControlPort = 11113
+                log("局域网仪表测试 · \(outputMode.title) → \(lab.host)")
+            }
+            #endif
             #if os(iOS) && !targetEnvironment(macCatalyst)
             if #unavailable(iOS 17.0) { config.usesLocalIOS16Compatibility = true }
             #endif
@@ -2585,7 +2694,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     self.ninebotVehicle?.retryNavigationForWiFiRecovery()
                 } : nil
             receiver.start(configuration: config, identity: identity, preferredViewer: primaryViewer,
-                           requestNinebotNavigation: requestNinebotNavigation)
+                           requestNinebotNavigation: requestNinebotNavigation, instrument: outputMode.recoveryInstrument,
+                           instrumentStartupID: startupID)
             beginVehicleProjection()
             if config.carLinkVehiclePort == nil { watchStartupAddress(address) }
             return
@@ -2959,6 +3069,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
     }
     private func probeInstrumentAutoStart() {
+        #if DEBUG
+        if InstrumentLab.current != nil { return }
+        #endif
         if !outputMode.cfmoto, ReceiverConfiguration.wifiIPv4Address() == nil {
             instrumentAutoStartSuppressed = nil
         }
@@ -3111,6 +3224,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         refreshProjectionActivity()
         runPendingProjectionCommand()
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            #if DEBUG
+            if InstrumentLab.current != nil { return }
+            #endif
             self?.checkForUpdates(manual: false)
             self?.checkForVehiclePresetUpdates()
         }
@@ -3123,7 +3239,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if running, keepAliveSwitch.isOn { keepAlive.start() }
         if instrumentRecoveryDeferred, let instrument = instrumentSourceRecovery {
             instrumentRecoveryDeferred = false
-            restartCarPlay(reason: "\(instrument.name)仪表已回连，正在恢复 CarPlay 视频源", recoveringInstrument: instrument)
+            restartCarPlay(reason: "\(instrument.name)仪表网络已恢复，正在恢复 CarPlay 视频源", recoveringInstrument: instrument)
         } else if let reason = pendingRestartReason {
             pendingRestartReason = nil
             restartCarPlay(reason: reason, forPerformance: true)
@@ -3317,6 +3433,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         skippedLocalVideo = false
     }
     @objc private func foregrounded() {
+        #if DEBUG
+        InstrumentLab.current?.send("foregrounded")
+        #endif
         receiver.monitorBackgroundVideo(false)
         ensureInstrumentAutoStartTimer()
         refreshNetworkAddresses()
@@ -3331,6 +3450,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         DispatchQueue.main.async { [weak self] in self?.applyAppearance() }
     }
     @objc private func backgrounded() {
+        #if DEBUG
+        InstrumentLab.current?.send("backgrounded")
+        #endif
         invalidateInstrumentScan()
         stopVogeTestPattern()
         instrumentAutoStartGeneration = UUID()
@@ -3620,6 +3742,9 @@ extension ReceiverViewController {
     }
 
     @objc private func saveHeadUnitOutput() {
+        #if DEBUG
+        if InstrumentLab.current != nil { return }
+        #endif
         UserDefaults.standard.set(importedVehicle?.id, forKey: "importedVehiclePresetID")
         UserDefaults.standard.set(importedVehicle == nil ? outputMode.rawValue : HeadUnitOutput.browser.rawValue, forKey: "headUnitOutputV2")
         UserDefaults.standard.set(carLinkHeadUnitAddressField.text ?? "", forKey: "carLinkHeadUnitAddress")

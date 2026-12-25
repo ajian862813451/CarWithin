@@ -2,7 +2,7 @@
 
 [English](README.en.md) · **简体中文** · [官网](https://www.carwithin.top/) · [下载](#下载与安装) · [查车型](#兼容车型与仪表速查) · [快速开始](#快速开始) · [反馈问题](https://github.com/xmz28/CarWithin/issues)
 
-[![Platform: iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](#下载与安装) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3d9966)](#下载与安装) [![Status: released](https://img.shields.io/badge/status-released-brightgreen)](#快速开始) [![iOS 1.2.2](https://img.shields.io/badge/iOS-v1.2.2-3366cc)](https://github.com/xmz28/CarWithin/releases/tag/v1.2.2) [![Android 1.2.1](https://img.shields.io/badge/Android-v1.2.1-278461)](https://github.com/xmz28/CarWithin/releases/tag/android-v1.2.1) [![AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-7357ac)](LICENSE)
+[![Platform: iOS 16.0+](https://img.shields.io/badge/iOS-16.0%2B-blue)](#下载与安装) [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3d9966)](#下载与安装) [![Status: released](https://img.shields.io/badge/status-released-brightgreen)](#快速开始) [![iOS 1.3.0](https://img.shields.io/badge/iOS-v1.3.0-3366cc)](https://github.com/xmz28/CarWithin/releases/tag/v1.3.0) [![Android 1.2.1](https://img.shields.io/badge/Android-v1.2.1-278461)](https://github.com/xmz28/CarWithin/releases/tag/android-v1.2.1) [![AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-7357ac)](LICENSE)
 
 **CarWithin 让你在手机上使用车载导航和音乐，也能把画面投到兼容的仪表。** iPhone 可直接运行 CarPlay，还能投到浏览器和无线 CarLife 车机。Android 可接收本机 CarLife 画面，支持触控回传和 Wi-Fi Direct 仪表投屏。
 
@@ -10,7 +10,7 @@
 
 | 平台 | 安装包 | 版本说明 | 源码 |
 | --- | --- | --- | --- |
-| iOS / iPadOS 16+ | [IPA](https://github.com/xmz28/CarWithin/releases/download/v1.2.2/CarWithin-1.2.2-unsigned.ipa) | [1.2.2 (30)](https://github.com/xmz28/CarWithin/releases/tag/v1.2.2) | [tar.gz](https://github.com/xmz28/CarWithin/releases/download/v1.2.2/CarWithin-1.2.2-source.tar.gz) |
+| iOS / iPadOS 16+ | [IPA](https://github.com/xmz28/CarWithin/releases/download/v1.3.0/CarWithin-1.3.0-unsigned.ipa) | [1.3.0 (31)](https://github.com/xmz28/CarWithin/releases/tag/v1.3.0) | [tar.gz](https://github.com/xmz28/CarWithin/releases/download/v1.3.0/CarWithin-1.3.0-source.tar.gz) |
 | Android 8+ | [APK](https://github.com/xmz28/CarWithin/releases/download/android-v1.2.1/CarWithin-Android-1.2.1.apk) | [1.2.1 (13)](https://github.com/xmz28/CarWithin/releases/tag/android-v1.2.1) | [ZIP](https://github.com/xmz28/CarWithin/releases/download/android-v1.2.1/CarWithin-Android-1.2.1-source.zip) |
 
 **iOS** 需自行签名，覆盖安装请沿用原 Bundle ID 和兼容签名。**Android** 需兼容的车联组件，如小米 CarWith 或百度 CarLife+。
@@ -22,7 +22,7 @@
 
 ### iPhone / iPad
 
-- 在发布页 Assets 下载 `CarWithin-1.2.2-unsigned.ipa`，用你的侧载工具签名并安装。**覆盖更新时请沿用原来的 Bundle ID 和兼容的签名配置**，以保留 Wi-Fi 预设与车辆记录。
+- 在发布页 Assets 下载 `CarWithin-1.3.0-unsigned.ipa`，用你的侧载工具签名并安装。**覆盖更新时请沿用原来的 Bundle ID 和兼容的签名配置**，以保留 Wi-Fi 预设与车辆记录。
 - 最低要求 iOS/iPadOS 16.0（arm64）；iOS 16.x 上的本机 CarPlay、声音和后台行为尚未全面实测。CarWithin 使用 iOS 私有接口，系统升级后可能需要重新验证兼容性。
 
 ### Android
@@ -33,15 +33,28 @@
 
 [![Release](https://img.shields.io/github/v/release/xmz28/CarWithin?label=release)](https://github.com/xmz28/CarWithin/releases/latest)
 
-**iOS 1.2.2**
+**iOS 1.3.0（31）**
 
-- 优化 Wi-Fi 切换后的本机 CarPlay 启动和首帧恢复。地址稳定后继续启动，控制连接迟迟未到时自动重试。
-- 自动识别当前 Wi-Fi 上的兼容仪表，确认后切换车型预设，每次打开 App 最多提示一次。
-- 支持从相册导入预设二维码、按协商尺寸选择源画布，改善主副屏、锁屏及凯越和五羊本田仪表连接恢复。
-- CarLink 新增原厂车机实验连接，可通过蓝牙获取热点并自动新建或更新 Wi-Fi 预设，实车出画及回连仍待验证。
-- 以往版本见[版本更新记录](CHANGELOG.md)。
+- 改善返回主屏或锁屏后部分仪表画面停住的问题。Wi-Fi 恢复后，若本机 CarPlay 仍没有新帧，App 会尝试恢复视频源。
+- 优化春风 500SR、九号 4.3 寸和极核 AE2 的断线恢复。张雪 820R 会重新协商视频参数，从关键帧开始发送。
+- 改善浏览器兼容播放器在缓冲边缘卡住的问题。新增繁体中文、日语和意大利语界面。
+- [查看版本更新记录](CHANGELOG.md)
 
 </details>
+
+## Wi-Fi 连回来了，导航画面还在更新吗？
+
+切换到其他 App 后，部分仪表画面会卡住。这个问题已在本版修复。另一个常见情况是仪表已经回应，画面却停在断线前的路口。**iOS 1.3.0** 会检查本机 CarPlay 有没有送来新画面。建议开启 App 的后台保持，回到仪表 Wi-Fi 覆盖范围后，先让手机自动连回原网络。
+
+我们用 iPhone 真机投屏，让 Mac 模拟仪表。测试中让 App 退到后台，再中断连接、冻结旧视频源。Mac 同时解码手机原始视频和仪表画面，检查切页时两边是否一起变化。
+
+| 开发版测试 | 观察到的结果 |
+| --- | --- |
+| 69 个内置预设 | 画面都恢复了更新。首轮 138 次切页中，135 次确认跟随，3 次缺少对照帧。 |
+| 6 个预设，各投屏 12 分 15 秒 | 分别模拟中断 8、35、60 秒，18 次都在后台恢复画面。 |
+| 在 iPhone 设置中实际关闭再打开 Wi-Fi | 春风 500SR、九号 7 寸和极核 AE2 Pro 各复测一次，都无需手动打开 App。 |
+
+接收端为 Mac，实车表现还取决于仪表固件、蓝牙唤醒和网络环境。[查看测试方法与逐项结果](docs/ios-1.3.0-recovery.md) · [官网查看回连时间](https://www.carwithin.top/#recovery)
 
 ![CarWithin 连接示意图：iPhone 本机显示，也可输出到浏览器、无线 CarLife、兼容仪表或实验性 AirPlay。](docs/images/carwithin-connections-zh.png)
 

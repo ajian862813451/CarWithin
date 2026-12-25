@@ -90,6 +90,62 @@ final class KeyframeRecoveryTests: XCTestCase {
         XCTAssertEqual(cooldown.fireScheduledKeyframe(token: token2, at: 20.52, stillNeeded: true), .requestNow)
     }
 
+    func testBackgroundTransitionWaitsForNewIDRAndCoalescesWithCodecFailure() throws {
+        var recovery = CodecCooldownRecovery()
+        guard case let .scheduleAfter(delay, token) = recovery.beginBackgroundTransition(at: 5) else {
+            return XCTFail("No post-transition keyframe scheduled")
+        }
+        XCTAssertEqual(delay, 0.52, accuracy: 0.001)
+        XCTAssertFalse(recovery.canRebuild(at: 5.4))
+        XCTAssertEqual(recovery.keyframeAction(at: 5.1), .coalesced)
+        XCTAssertTrue(recovery.recordFailure(at: 5.2))
+        guard case let .scheduleAfter(_, replacement) = recovery.keyframeAction(at: 5.2) else {
+            return XCTFail("A later codec failure should postpone recovery")
+        }
+        XCTAssertNil(recovery.fireScheduledKeyframe(token: token, at: 5.52, stillNeeded: true))
+        XCTAssertEqual(recovery.fireScheduledKeyframe(token: replacement, at: 5.73, stillNeeded: true), .requestNow)
+        XCTAssertNil(recovery.fireScheduledKeyframe(token: replacement, at: 5.8, stillNeeded: true))
+        guard case let .scheduleAfter(_, next) = recovery.beginBackgroundTransition(at: 10) else {
+            return XCTFail("Missing second transition")
+        }
+        XCTAssertTrue(recovery.canRebuild(at: 10.5))
+        recovery.markRecovered()
+        XCTAssertNil(recovery.fireScheduledKeyframe(token: next, at: 10.52, stillNeeded: true))
+    }
+
+    func testOpeningFrameKeepsSplitParameterSetsAndWaitsForIDR() {
+        var opening = H264OpeningFrame()
+        let sps = Data([0, 0, 0, 1, 0x67, 0x64, 0x00, 0x1f])
+        let pps = Data([0, 0, 0, 1, 0x68, 0xee, 0x20])
+        let idr = Data([0, 0, 0, 1, 0x65, 0x88])
+        XCTAssertNil(opening.accept(idr))
+        XCTAssertNil(opening.accept(sps))
+        XCTAssertNil(opening.accept(pps))
+        XCTAssertNil(opening.accept(Data([0, 0, 1, 0x41, 0x81])))
+        XCTAssertEqual(opening.accept(idr), sps + pps + idr)
+        XCTAssertEqual(opening.accept(sps + pps + idr), sps + pps + idr)
+        opening = H264OpeningFrame()
+        XCTAssertNil(opening.accept(sps + idr))
+    }
+
+    func testMissingFirstPictureUsesBoundedRefreshEvenBeforeFirstDecode() {
+        var watchdog = PullStallWatchdog()
+        func ask(_ t: Double, _ allowed: Bool = true) -> Bool {
+            watchdog.evaluatePull(at: t, waitingForIDR: true, canRebuildCodec: allowed).requestKeyframe
+        }
+        XCTAssertFalse(ask(0))
+        XCTAssertFalse(ask(1, false))
+        XCTAssertTrue(ask(1))
+        XCTAssertFalse(ask(2))
+        XCTAssertTrue(ask(3))
+        XCTAssertTrue(ask(8))
+        XCTAssertTrue(ask(13))
+        XCTAssertTrue(ask(18))
+        XCTAssertFalse(ask(30))
+        watchdog.recordDecodedFrame(at: 31)
+        XCTAssertTrue(ask(32))
+    }
+
     func testPullStallWatchdogRecoversWaitingForIDRAfterCooldownAndRebuildsStuckEncoder() {
         var watchdog = PullStallWatchdog()
         watchdog.recordDecodedFrame(at: 100.0)
@@ -120,5 +176,36 @@ final class KeyframeRecoveryTests: XCTestCase {
             watchdog.evaluatePull(at: 104.0, waitingForIDR: false, canRebuildCodec: true),
             .init(rebuildEncoder: true, requestKeyframe: false)
         )
+    }
+}
+
+final class InstrumentLinkMonitorTests: XCTestCase {
+    func testSameAddressReturnWithDeadSourceRestartsOnlyOnce() {
+        var link = InstrumentLinkMonitor(address: "A")
+        XCTAssertEqual(link.check(address: nil, now: 2, lastPicture: 1), .none)
+        XCTAssertEqual(link.check(address: nil, now: 34, lastPicture: 1), .none)
+        XCTAssertEqual(link.check(address: "A", now: 35, lastPicture: 1), .requestPicture)
+        XCTAssertEqual(link.check(address: "A", now: 37, lastPicture: 1, handshake: true), .none)
+        XCTAssertEqual(link.check(address: "A", now: 38, lastPicture: 1), .restart)
+        XCTAssertEqual(link.check(address: "A", now: 41, lastPicture: 1), .none)
+    }
+
+    func testLiveStaticScreenAndInitialConnectionAreNotRestarted() {
+        var link = InstrumentLinkMonitor(address: "A")
+        XCTAssertEqual(link.check(address: "A", now: 1, lastPicture: nil, handshake: true), .none)
+        XCTAssertEqual(link.check(address: "A", now: 50, lastPicture: 2), .none)
+        XCTAssertEqual(link.check(address: "B", now: 51, lastPicture: 2), .requestPicture)
+        XCTAssertEqual(link.check(address: "B", now: 54, lastPicture: 52), .none)
+        XCTAssertEqual(link.check(address: "B", now: 101, lastPicture: 52), .none)
+    }
+
+    func testNewLossInvalidatesProbeAndExpiryPreventsLateRestart() {
+        var link = InstrumentLinkMonitor(address: "A")
+        XCTAssertEqual(link.check(address: "A", now: 3, lastPicture: 2, handshake: true), .requestPicture)
+        XCTAssertEqual(link.check(address: nil, now: 4, lastPicture: 2), .none)
+        XCTAssertEqual(link.check(address: "A", now: 8, lastPicture: 2), .requestPicture)
+        XCTAssertEqual(link.check(address: nil, now: 9, lastPicture: 2), .none)
+        XCTAssertEqual(link.check(address: "A", now: 189, lastPicture: 2), .none)
+        XCTAssertEqual(link.check(address: "A", now: 192, lastPicture: 2, handshake: true), .none)
     }
 }
