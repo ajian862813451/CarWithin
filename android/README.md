@@ -5,15 +5,32 @@
 CarWithin 在同一台 Android 手机上接收系统 CarLife 画面，支持手机预览、触控回传和 Wi-Fi Direct 仪表投屏。
 
 
-## Android 1.2.1
+## 开发版变更
+
+以下功能在开发分支中，已发布的 1.3.0 安装包不含这些改动。
+
+- [三阳哈士奇 150（26 款，实验）](https://github.com/xmz28/CarWithin/pull/401) 使用 800×352 画面。打开仪表互联页，读取二维码，在系统 Wi-Fi 连接自己的 SmartWF- 热点，再回到应用确认。
+- [力刻戈壁 250（实验）](https://github.com/xmz28/CarWithin/pull/405) 首次使用前退出 MotoFUN，打开仪表手机互联页，在「输出设置」扫描 P2P 并选中自己的 EASYCONN_5G- 设备。连上后再启动 CarLife。
+- [全屏菜单](https://github.com/xmz28/CarWithin/pull/371) 从屏幕右边缘中部向左滑出，可退出全屏、切换悬浮窗或停止 CarLife。
+
+## Android 1.3.0
 
 停播后打开「设置 → 车型预设」，从文件、GitHub 链接、相机或二维码图片导入。确认来源、车型和版本后保存。在「输出设置」扫描 AP，选择自己的仪表，按预设提示输入密码并在系统中确认连接。可先用动态测试图检查出画。
 
 「设置 → 诊断与实验」可复制当前列表或导出全部留存日志。分享前请检查设备名和地址。
 
+## 1.3.0 更新
+
+- CarLife 已启动但解码输入短暂超时时，应用会保留仪表连接并尝试重建解码器、请求关键帧。持续超时仍可能停播。
+- OPPO Car+ 保留非 16∶9 画面比例。极核兼容握手中的额外零字节，优化 1024×484 输出。
+
+- 光阳 H150（25 款，实验）复用 EasyConn 1600×700 档，选择与仪表对应的 EASYCONN_5G- 网络，参考 [#373](https://github.com/xmz28/CarWithin/pull/373) 的实车报告。
+- 三阳巡弋 250（26 款，7 寸，实验）在系统 Wi-Fi 中加入仪表 SmartWF- 热点，返回 CarWithin 确认当前热点。Yunmo JPEG 800×352。在没有默认路由时，只对名称匹配且地址在同一网段的热点尝试实测地址 192.168.4.1。参考 [#378](https://github.com/xmz28/CarWithin/pull/378)。
+- 扫描 AP 只发现设备，停播时释放应用内申请的仪表热点连接。部分手机在投屏期间仍可能发生 Wi-Fi 切换。
+
 ## 下载与安装
 
-当前公开版本为 **1.2.1（构建 13）**。下载 APK 后在手机上打开并按系统提示安装。最低安装目标为 Android 8.0（API 26）。同机 CarLife 可使用 OPPO Car+、小米 CarWith、vivo Jovi InCar 或独立百度 CarLife+。此前在 Redmi K30 5G（Android 13）搭配独立百度 CarLife+ 8.9.5 和普通九号五寸仪表验证出画、音乐有声和停止后恢复。其他宿主与机型组合请按实际设备验证。 [下载 APK](https://github.com/xmz28/CarWithin/releases/download/android-v1.2.1/CarWithin-Android-1.2.1.apk) · [发布说明](https://github.com/xmz28/CarWithin/releases/tag/android-v1.2.1)
+当前公开版本为 **1.3.0（构建 14）**。下载 APK 后在手机上打开并按系统提示安装。最低安装目标为 Android 8.0（API 26）。同机 CarLife 可使用 OPPO Car+、小米 CarWith、vivo Jovi InCar 或独立百度 CarLife+。此前在 Redmi K30 5G（Android 13）搭配独立百度 CarLife+ 8.9.5 和普通九号五寸仪表验证出画、音乐有声和停止后恢复。其他宿主与机型组合请按实际设备验证。 [下载 APK](https://github.com/xmz28/CarWithin/releases/download/android-v1.3.0/CarWithin-Android-1.3.0.apk) · [发布说明](https://github.com/xmz28/CarWithin/releases/tag/android-v1.3.0)
 
 已安装公开版的用户可从「设置 → 关于 → 检查更新」升级，也可以下载本页 APK 覆盖安装。应用支持检查独立 Android Release 和含 Android 清单的双端 Release。点「下载 APK」会打开浏览器，再由 Android 确认安装。
 
@@ -165,7 +182,7 @@ BMS 继续仅读取数据。1.0.10 完善部分设备的保护、告警及 MOS �
 
 ## 从源码构建
 
-复现公开 APK 时，从 `android-v1.2.1` 标签取得源码，再用 Android Studio 打开其中的 `android/`。需要 JDK 21 和 Android SDK 37。首次构建由 Gradle Wrapper 下载对应版本和依赖。 [对应源码](https://github.com/xmz28/CarWithin/tree/android-v1.2.1/android) · [源码 ZIP](https://github.com/xmz28/CarWithin/releases/download/android-v1.2.1/CarWithin-Android-1.2.1-source.zip)
+复现公开 APK 时，从 `android-v1.3.0` 标签取得源码，再用 Android Studio 打开其中的 `android/`。需要 JDK 21 和 Android SDK 37。首次构建由 Gradle Wrapper 下载对应版本和依赖。 [对应源码](https://github.com/xmz28/CarWithin/tree/android-v1.3.0/android) · [源码 ZIP](https://github.com/xmz28/CarWithin/releases/download/android-v1.3.0/CarWithin-Android-1.3.0-source.zip)
 
 ```powershell
 .\gradlew.bat testDebugUnitTest lintDebug assembleDebug
@@ -173,4 +190,4 @@ BMS 继续仅读取数据。1.0.10 完善部分设备的保护、告警及 MOS �
 
 Linux 或 macOS 使用 ./gradlew，参数相同。Debug APK 位于 app/build/outputs/apk/debug/。正式发行包使用发布者自己的发行签名；应用版本和构建号定义在 app/build.gradle.kts。
 
-代码按仓库的 [AGPL-3.0](../LICENSE) 发布。复用模块和第三方文本见 [Android 第三方声明](https://github.com/xmz28/CarWithin/blob/android-v1.2.1/android/THIRD_PARTY_NOTICES.md)。
+代码按仓库的 [AGPL-3.0](../LICENSE) 发布。复用模块和第三方文本见 [Android 第三方声明](https://github.com/xmz28/CarWithin/blob/android-v1.3.0/android/THIRD_PARTY_NOTICES.md)。

@@ -30,6 +30,12 @@ internal data class OutputDisplayArea(val left: Int = 0, val right: Int = 0, val
     }
 }
 
+internal fun defaultOutputDisplayArea(model: InstrumentModel): OutputDisplayArea = when (model) {
+    InstrumentModel.ZEEHO_AE5I -> OutputDisplayArea(top = 58, bottom = 58)
+    InstrumentModel.KOVE_800X_HARD -> OutputDisplayArea(bottom = 30)
+    else -> OutputDisplayArea()
+}
+
 @Composable
 internal fun OutputDisplayAreaDialog(
     model: InstrumentModel,
@@ -59,7 +65,7 @@ internal fun OutputDisplayAreaDialog(
                 MarginControl("右", area.right, width - area.left - OutputDisplayArea.MIN_SIZE) { area = area.copy(right = it) }
                 MarginControl("上", area.top, height - area.bottom - OutputDisplayArea.MIN_SIZE) { area = area.copy(top = it) }
                 MarginControl("下", area.bottom, height - area.top - OutputDisplayArea.MIN_SIZE) { area = area.copy(bottom = it) }
-                TextButton(onClick = { area = OutputDisplayArea() }) { Text("恢复默认") }
+                TextButton(onClick = { area = defaultOutputDisplayArea(model) }) { Text("恢复默认") }
             }
         },
         confirmButton = { TextButton(onClick = { apply(area) }) { Text("应用") } },

@@ -5,13 +5,30 @@
 CarWithin receives the system CarLife interface on the same Android phone and provides local preview, touch input, and Wi-Fi Direct projection to compatible dashboards.
 
 
-## Android 1.2.1
+## Development builds
+
+These changes are available in the development source and are not included in the published 1.3.0 APK.
+
+- [2026 SYM Husky 150 (experimental)](https://github.com/xmz28/CarWithin/pull/401) uses an 800×352 canvas. Open the dashboard connection screen, read its QR code, join your SmartWF- hotspot in system Wi-Fi settings and confirm it in the app.
+- [Likemoto Gobi 250 (experimental)](https://github.com/xmz28/CarWithin/pull/405) requires P2P pairing on first use. Exit MotoFUN, open the dashboard connection screen, scan for your EASYCONN_5G- device in Output settings and connect before starting CarLife.
+- Swipe left from the middle of the right edge to open the [fullscreen menu](https://github.com/xmz28/CarWithin/pull/371). It offers exit, picture-in-picture on supported devices and stop controls.
+
+## Android 1.3.0
 
 Stop projection and open Settings → Vehicle presets. Import a file or GitHub link, scan a QR code or select an image. Check the source before saving. Select the dashboard hotspot and follow the password hint if provided. Confirm the network in Android. Open Diagnostics to copy recent messages or export retained logs. Review device details before sharing.
 
+## Changes in 1.3.0
+
+- After a brief CarLife decoder input timeout, the app keeps the dashboard connected while it restarts the decoder and requests a keyframe. Persistent timeouts may still end projection.
+- OPPO Car+ preserves non-16:9 aspect ratios. Zeeho supports extra zero bytes during negotiation and improves 1024×484 output.
+
+- Kymco H150 (2025, experimental): use the 1600×700 EasyConn profile and select the dashboard network matching the EASYCONN_5G- family, as reported in [#373](https://github.com/xmz28/CarWithin/pull/373).
+- SYM Cruisym 250 (2026, 7-inch, experimental): join the dashboard's SmartWF- hotspot in Android Wi-Fi settings and confirm it in CarWithin. Uses Yunmo JPEG at 800×352. The documented 192.168.4.1 fallback is used only on a matching hotspot without a default route and on the same subnet. See [#378](https://github.com/xmz28/CarWithin/pull/378).
+- Scanning APs only discovers networks. Stopping an app-requested hotspot projection releases its network request. Phones without concurrent station support may still switch Wi-Fi while connected.
+
 ## Download and install
 
-The current public version is **1.2.1 (build 13)**. Download and open the APK, then follow the Android installation prompts. The minimum installation target is Android 8.0 (API 26). Same-phone CarLife can use OPPO Car+, Xiaomi CarWith, vivo Jovi InCar, or standalone Baidu CarLife+. Projection, music playback, and restart recovery were previously tested with a Redmi K30 5G on Android 13, standalone Baidu CarLife+ 8.9.5, and a standard 5-inch Ninebot dashboard. Other combinations require device testing. [Download the APK](https://github.com/xmz28/CarWithin/releases/download/android-v1.2.1/CarWithin-Android-1.2.1.apk) · [Release notes](https://github.com/xmz28/CarWithin/releases/tag/android-v1.2.1)
+The current public version is **1.3.0 (build 14)**. Download and open the APK, then follow the Android installation prompts. The minimum installation target is Android 8.0 (API 26). Same-phone CarLife can use OPPO Car+, Xiaomi CarWith, vivo Jovi InCar, or standalone Baidu CarLife+. Projection, music playback, and restart recovery were previously tested with a Redmi K30 5G on Android 13, standalone Baidu CarLife+ 8.9.5, and a standard 5-inch Ninebot dashboard. Other combinations require device testing. [Download the APK](https://github.com/xmz28/CarWithin/releases/download/android-v1.3.0/CarWithin-Android-1.3.0.apk) · [Release notes](https://github.com/xmz28/CarWithin/releases/tag/android-v1.3.0)
 
 If a public version is installed, open Settings → About → Check for updates or install this APK over it. The app checks both standalone Android releases and shared releases with Android update metadata. Download APK opens a browser, and Android prompts you to confirm installation.
 
@@ -123,7 +140,7 @@ In Settings → Battery & BMS, scan for a device, configure the battery card, or
 
 ## Build from source
 
-To reproduce the public APK, get the source from the `android-v1.2.1` tag and open its `android/` directory in Android Studio with JDK 21 and Android SDK 37. On the first build, the Gradle Wrapper downloads its configured Gradle version and dependencies. [Tagged source](https://github.com/xmz28/CarWithin/tree/android-v1.2.1/android) · [Source ZIP](https://github.com/xmz28/CarWithin/releases/download/android-v1.2.1/CarWithin-Android-1.2.1-source.zip)
+To reproduce the public APK, get the source from the `android-v1.3.0` tag and open its `android/` directory in Android Studio with JDK 21 and Android SDK 37. On the first build, the Gradle Wrapper downloads its configured Gradle version and dependencies. [Tagged source](https://github.com/xmz28/CarWithin/tree/android-v1.3.0/android) · [Source ZIP](https://github.com/xmz28/CarWithin/releases/download/android-v1.3.0/CarWithin-Android-1.3.0-source.zip)
 
 ```sh
 ./gradlew testDebugUnitTest lintDebug assembleDebug
@@ -131,4 +148,4 @@ To reproduce the public APK, get the source from the `android-v1.2.1` tag and op
 
 Use gradlew.bat on Windows. The Debug APK is under app/build/outputs/apk/debug/. Sign distributable builds with your own release key. Version name and build number are defined in app/build.gradle.kts.
 
-The project is distributed under the repository's [AGPL-3.0](../LICENSE). See the [Android third-party notices](https://github.com/xmz28/CarWithin/blob/android-v1.2.1/android/THIRD_PARTY_NOTICES.md).
+The project is distributed under the repository's [AGPL-3.0](../LICENSE). See the [Android third-party notices](https://github.com/xmz28/CarWithin/blob/android-v1.3.0/android/THIRD_PARTY_NOTICES.md).

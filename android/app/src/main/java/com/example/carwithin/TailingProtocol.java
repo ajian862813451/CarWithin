@@ -21,6 +21,13 @@ public final class TailingProtocol {
         ByteBuffer b=ByteBuffer.allocate(8+size).order(ByteOrder.LITTLE_ENDIAN).putShort((short)command).putShort((short)size).putInt(token);
         if(size>0)b.put(payload);return b.array();
     }
+    static String jsonText(byte[] payload, boolean allowTrailingNul) {
+        int end = payload.length;
+        if (allowTrailingNul) {
+            while (end > 0 && payload[end - 1] == 0) end--;
+        }
+        return new String(payload, 0, end, StandardCharsets.UTF_8);
+    }
     public static byte[] message(int command,String json) {
         return message(command,0,json);
     }
