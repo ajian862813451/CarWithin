@@ -163,6 +163,7 @@ private val instrumentBrands = listOf(
     "本田" to listOf(InstrumentModel.HONDA_NS150LA, InstrumentModel.HONDA_NS125LA, InstrumentModel.HONDA_NS150GX, InstrumentModel.HONDA_NWG150, InstrumentModel.HONDA_NWZ150, InstrumentModel.HONDA_NWF150, InstrumentModel.WUYANG_NWT150_PRO_2025),
     "光阳" to listOf(InstrumentModel.KYMCO_H150),
     "三阳" to listOf(InstrumentModel.SYM_CRUISYM_250_2026, InstrumentModel.SYM_HUSKY150_2026),
+    "小牛" to listOf(InstrumentModel.NIU_NX_PRO),
     "力刻" to listOf(InstrumentModel.LIKEMOTO),
     "赛科龙" to listOf(InstrumentModel.ZONGSHEN_RT150E, InstrumentModel.ZONGSHEN_RT250, InstrumentModel.ZONGSHEN_RC401),
     "贝纳利" to listOf(InstrumentModel.BENELLI_TRK, InstrumentModel.BENELLI_552X_2024,
@@ -188,6 +189,8 @@ class MainActivity : ComponentActivity() {
     private var honorAdapterNeedsHost by mutableStateOf(false)
     private val navigationPreferences by lazy { getSharedPreferences("android_navigation", MODE_PRIVATE) }
     private var fullAmapEnabled by mutableStateOf(false)
+    private var amapFeedback by mutableStateOf<String?>(null)
+    private var amapRequest = 0
     private var unrestricted by mutableStateOf(true)
     private var immersiveFullscreen by mutableStateOf(false)
     private var cutoutModeBeforeImmersive: Int? = null
@@ -399,6 +402,8 @@ class MainActivity : ComponentActivity() {
 
     private fun launchLocalCarLife(service: ProjectionService) {
         val host = selectedHost
+        amapRequest++
+        amapFeedback = null
         if (!service.startCarLife(withInstrument = true, canReconnect = hasWifiPermission(), host = host)) return
         service.setFullAmapPending(fullAmapEnabled)
         if (fullAmapEnabled && !unrestricted) service.record("省电策略未设为无限制，锁屏后 CarLife 会断流")
@@ -487,6 +492,7 @@ class MainActivity : ComponentActivity() {
             Page.SUPPORT_INFO -> if (supportRoot == Page.COFFEE) 3 else 5
         }
         var checking by remember { mutableStateOf(false) }
+        var tryingMirror by remember { mutableStateOf(false) }
         var fullscreenMenuOpen by remember { mutableStateOf(false) }
         // 0 = drawer fully hidden, 1 = fully open. Dragging snaps this value so the drawer follows the finger;
         // releasing animates it to the nearest settled state.
@@ -518,8 +524,9 @@ class MainActivity : ComponentActivity() {
             if (resumed && state.pictureReady && state.fullAmapPending && service != null) {
                 // The car host can still bring its default navigation to the front after the first video frame.
                 delay(2_500)
-                service.setFullAmapPending(false)
+                // Clearing the effect key before the display retries finish cancels this coroutine.
                 openFullAmap(service, state.width, state.height)
+                service.setFullAmapPending(false)
             }
         }
         LaunchedEffect(service, resumed, state.pendingCarLifeStart, state.connected) {
@@ -537,27 +544,55 @@ class MainActivity : ComponentActivity() {
             }
             checking = true
             lifecycleScope.launch {
+                var notice: AndroidReleaseDetails? = null
+                var listing: SharedApk? = null
+                fun canShow(): Boolean {
+                    val live = projection?.state?.value ?: return false
+                    return resumed && !live.carLifeRunning && !live.outputRunning && !live.connecting &&
+                        result == null && releaseDetails === notice && page == (if (manual) Page.ABOUT else Page.HOME)
+                }
+                fun showMirror(apk: SharedApk) {
+                    if (!canShow() || (!manual && !apk.shouldNotify(BuildConfig.VERSION_CODE,
+                            AndroidUpdates.isIgnored(this@MainActivity, apk.build)))) return
+                    releaseError = null
+                    notice = AndroidReleaseDetails(null, automatic = !manual, listing = apk)
+                    releaseDetails = notice
+                }
                 try {
-                    val update = AndroidUpdates.inspect()
+                    val update = checkWithMirror(onFallback = { tryingMirror = true }) { apk ->
+                        listing = apk
+                        if (manual) showMirror(apk)
+                    }
                     AndroidUpdates.markChecked(this@MainActivity)
-                    val current = projection?.state?.value
-                    val stillIdle = current != null && !current.carLifeRunning && !current.outputRunning && !current.connecting
-                    if (manual || (resumed && stillIdle && page == Page.HOME &&
-                            releaseDetails == null && result == null && update != null &&
-                            update.build > BuildConfig.VERSION_CODE && update.minSdk <= Build.VERSION.SDK_INT &&
+                    if (!canShow()) return@launch
+                    if (manual || (update != null && update.build > BuildConfig.VERSION_CODE &&
+                            update.minSdk <= Build.VERSION.SDK_INT &&
                             !AndroidUpdates.isIgnored(this@MainActivity, update.build))) {
-                        if (update == null) result = UpdateResult("尚无 Android 发布", "公开发布后，可在这里查看版本与下载入口。")
-                        else {
+                        if (update == null) {
+                            releaseDetails = null
+                            result = UpdateResult("尚无 Android 发布", "公开发布后，可在这里查看版本与下载入口。")
+                        } else {
                             releaseError = null
-                            releaseDetails = AndroidReleaseDetails(update.release, update, automatic = !manual)
+                            releaseDetails = AndroidReleaseDetails(update.release, update, automatic = !manual,
+                                listing = listing?.takeIf { manual && it.matches(update) })
                         }
                     }
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
                     AndroidUpdates.markChecked(this@MainActivity, failed = true)
-                    if (manual) result = UpdateResult("检查更新失败", failure.message ?: "请稍后重试")
+                    if (failure is java.io.IOException && listing != null) {
+                        if (notice == null) listing?.let(::showMirror)
+                    } else if (manual && canShow()) {
+                        releaseDetails = null
+                        val network = failure is java.io.IOException
+                        result = UpdateResult("检查更新失败",
+                            if (network) "暂时无法读取版本信息，请检查网络后重试，或前往夸克手动查看安卓安装包。"
+                            else "无法验证发布信息，请稍后重试。",
+                            quark = network, retry = true)
+                    }
                 } finally {
+                    tryingMirror = false
                     checking = false
                 }
             }
@@ -977,7 +1012,9 @@ class MainActivity : ComponentActivity() {
                                     Group("画面与声音") {
                                         if (service != null && state.model.isInstrument) {
                                             var editingArea by remember(state.model) { mutableStateOf(false) }
-                                            Setting(Icons.Outlined.Build, Gray, "显示区域", enabled = !state.outputRunning) { editingArea = true }
+                                            Setting(Icons.Outlined.Build, Gray, "显示区域",
+                                                subtitle = if (state.model == InstrumentModel.VOGE_SR250GT) "可避让原车指示灯" else null,
+                                                enabled = !state.outputRunning) { editingArea = true }
                                             if (editingArea) OutputDisplayAreaDialog(state.model, service.displayArea(state.model), imported = state.imported,
                                                 dismiss = { editingArea = false }) {
                                                 service.saveDisplayArea(state.model, it)
@@ -1008,6 +1045,8 @@ class MainActivity : ComponentActivity() {
                                         Group("导航") {
                                             Setting(Icons.AutoMirrored.Outlined.ArrowForward, Blue, "高德完整地图", trailing = {
                                                 Switch(fullAmapEnabled, onCheckedChange = { enabled ->
+                                                    amapRequest++
+                                                    amapFeedback = null
                                                     fullAmapEnabled = enabled
                                                     if (!enabled) projection?.setFullAmapPending(false)
                                                     navigationPreferences.edit().putBoolean("full_amap", enabled).apply()
@@ -1030,7 +1069,7 @@ class MainActivity : ComponentActivity() {
                                                     Setting(Icons.Outlined.Build, Blue, "画布分辨率", resValue,
                                                         enabled = idle, selector = true) { resolutionExpanded = true }
                                                     DropdownMenu(resolutionExpanded, { resolutionExpanded = false }) {
-                                                        CarLifeResolutionMode.entries.forEach { mode ->
+                                                        CarLifeResolutionMode.entries.filter { it.availableFor(state.model) }.forEach { mode ->
                                                             val size = service?.resolvedCanvasFor(mode, state.model)
                                                             val label = when (mode) {
                                                                 CarLifeResolutionMode.PHONE_PROPORTIONAL,
@@ -1106,7 +1145,12 @@ class MainActivity : ComponentActivity() {
                                         Group {
                                             Setting(Icons.Outlined.Share, Indigo, "GitHub 项目", external = true) { open(AndroidUpdates.REPO) }
                                             Rule()
-                                            Setting(Icons.Outlined.Refresh, Blue, "检查更新", if (checking) "正在检查" else null,
+                                            val checkStatus = when {
+                                                tryingMirror -> "正在尝试备用渠道"
+                                                checking -> "正在检查"
+                                                else -> null
+                                            }
+                                            Setting(Icons.Outlined.Refresh, Blue, "检查更新", checkStatus,
                                                 enabled = !checking, chevron = false) { check(true) }
                                             Rule()
                                             Setting(Icons.Outlined.DateRange, Purple, "版本记录", chevron = false) { page = Page.HISTORY }
@@ -1138,7 +1182,7 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                                     Group("连接日志") {
-                                        LogActions(service, state.logs)
+                                        LogActions(service, state)
                                         if (state.logs.isEmpty()) Text("暂无日志", Modifier.padding(16.dp))
                                         else state.logs.forEach { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
                                             style = MaterialTheme.typography.bodySmall) }
@@ -1164,17 +1208,30 @@ class MainActivity : ComponentActivity() {
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = { result = null }) { Text("完成") }
+                    if (detail.retry) {
+                        Column(Modifier.fillMaxWidth()) {
+                            Button(onClick = { result = null; check(true) }, modifier = Modifier.fillMaxWidth()) { Text("重试") }
+                            if (detail.quark) TextButton(onClick = { result = null; open(QuarkListing.LINK) },
+                                modifier = Modifier.fillMaxWidth()) { Text("打开夸克网盘") }
+                            TextButton(onClick = { result = null }, modifier = Modifier.fillMaxWidth()) { Text("关闭") }
+                        }
+                    } else TextButton(onClick = { result = null }) { Text("完成") }
                 },
             )
         }
         releaseDetails?.takeIf { downloadingUpdate == null }?.let { detail ->
             AndroidReleaseDetailsScreen(
                 detail = detail,
-                busy = loadingRelease == detail.release,
+                busy = loadingRelease != null && loadingRelease == detail.release,
+                checking = checking,
                 error = releaseError,
                 close = { releaseDetails = null },
-                open = { if (!detail.preview) open(it) },
+                open = { url ->
+                    if (!detail.preview) {
+                        if (url == QuarkListing.LINK) releaseDetails = null
+                        open(url)
+                    }
+                },
                 download = {
                     fun begin(update: AndroidUpdates.Update) {
                         val install = detail.update != null && update.build > BuildConfig.VERSION_CODE &&
@@ -1183,7 +1240,7 @@ class MainActivity : ComponentActivity() {
                     }
                     val known = detail.update
                     if (known != null && !detail.preview) begin(known)
-                    else if (!detail.preview && loadingRelease == null) {
+                    else if (!detail.preview && detail.release != null && loadingRelease == null) {
                         loadingRelease = detail.release
                         releaseError = null
                         lifecycleScope.launch {
@@ -1205,7 +1262,7 @@ class MainActivity : ComponentActivity() {
                     releaseDetails = null
                 },
                 ignore = {
-                    if (!detail.preview) detail.update?.let { AndroidUpdates.ignore(this@MainActivity, it.build) }
+                    if (!detail.preview) (detail.update?.build ?: detail.listing?.build)?.let { AndroidUpdates.ignore(this@MainActivity, it) }
                     releaseDetails = null
                 },
             )
@@ -1220,6 +1277,8 @@ class MainActivity : ComponentActivity() {
     private data class UpdateResult(
         val title: String,
         val message: String,
+        val quark: Boolean = false,
+        val retry: Boolean = false,
     )
 
     @Composable
@@ -1348,11 +1407,17 @@ class MainActivity : ComponentActivity() {
                 if (fullAmapEnabled && state.carLifeRunning) {
                     // The car host may bring its own desktop back; this returns to the phone map without ending guidance.
                     FilledTonalButton(
-                        onClick = { lifecycleScope.launch { openFullAmap(service, state.width, state.height, resumeExisting = true) } },
+                        onClick = {
+                            service.setFullAmapPending(false)
+                            lifecycleScope.launch { openFullAmap(service, state.width, state.height, resumeExisting = true) }
+                        },
                         enabled = state.pictureReady,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         shape = RoundedCornerShape(15.dp),
                     ) { Text("在车机画面打开高德完整地图") }
+                    amapFeedback?.let { message ->
+                        Text(message, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    }
                     if (selectedHost == LocalCarLifeHost.XIAOMI) {
                         Text("若导航无语音或没有退出键，请在 CarWith 中将其他地图排在高德前面。无法打开时，先在手机上启动一次高德再试。",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -2300,40 +2365,61 @@ class MainActivity : ComponentActivity() {
 
     private suspend fun openFullAmap(service: ProjectionService, width: Int, height: Int, resumeExisting: Boolean = false) {
         if (Build.VERSION.SDK_INT < 29 || !fullAmapEnabled) return
+        val request = ++amapRequest
+        fun feedback(message: String) {
+            if (request != amapRequest) return
+            amapFeedback = message
+            service.record(message)
+        }
+        amapFeedback = "正在查找车机显示屏…"
         val amap = if (resumeExisting || selectedHost == LocalCarLifeHost.XIAOMI) {
             // The regular launcher brings the map task forward without ending current guidance.
             packageManager.getLaunchIntentForPackage("com.autonavi.minimap")
-                ?.addFlags(Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED) ?: return
+                ?.addFlags(Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         } else {
             Intent(Intent.ACTION_VIEW, Uri.parse("androidamap://rootmap?sourceApplication=CarWithin"))
                 .setPackage("com.autonavi.minimap").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        if (amap.resolveActivity(packageManager) == null) return
+        if (amap == null || amap.resolveActivity(packageManager) == null) {
+            feedback("未找到可启动的高德地图，请先在手机上安装并打开一次。")
+            return
+        }
         val displays = getSystemService(DisplayManager::class.java)
         val tasks = getSystemService(ActivityManager::class.java)
+        var reason = ""
         repeat(8) {
-            if (!fullAmapEnabled || !service.state.value.pictureReady) return
-            // OPPO Car+ names its display Mirage_car_display. Xiaomi CarWith uses com.miui.carlink for the
-            // CarLife picture and com.xiaomi.ucar.minimap for a smaller card, which the size check excludes.
-            val target = displays.displays.singleOrNull {
-                it.name in CAR_DISPLAYS && it.mode.physicalWidth == width && it.mode.physicalHeight == height
+            if (request != amapRequest || !fullAmapEnabled) return
+            if (!service.state.value.pictureReady) {
+                amapFeedback = null
+                return
             }
-            if (target != null) {
-                val id = target.displayId
+            val screens = displays.displays.mapNotNull { display ->
+                runCatching {
+                    val mode = display.mode
+                    CarDisplay(display.displayId, display.name, mode.physicalWidth, mode.physicalHeight)
+                }.getOrNull()
+            }
+            val match = matchCarDisplay(screens, width, height, selectedHost == LocalCarLifeHost.BAIDU_CARLIFE)
+            reason = match.reason
+            val id = match.id
+            if (id != null) {
+                if (!runCatching { tasks.isActivityStartAllowedOnDisplay(this, id, amap) }.getOrDefault(false)) {
+                    feedback("已识别车机显示屏，但系统不允许在此屏幕启动高德。可继续使用 CarLife 自带导航。")
+                    return
+                }
                 val opened = runCatching {
-                    check(tasks.isActivityStartAllowedOnDisplay(this, id, amap))
                     startActivity(amap, ActivityOptions.makeBasic().setLaunchDisplayId(id).toBundle())
                 }.isSuccess
-                service.record(when {
-                    !opened -> "系统暂未允许在车机显示屏打开高德手机版"
-                    resumeExisting -> "已在车机画面打开高德手机版"
-                    else -> "已打开高德手机版 · 搜索目的地后选骑行 → 电动车，或摩托车"
+                feedback(when {
+                    !opened -> "已识别车机显示屏，但高德启动失败"
+                    resumeExisting -> "已向车机显示屏发送高德启动请求"
+                    else -> "已请求打开高德手机版 · 搜索目的地后选骑行 → 电动车，或摩托车"
                 })
                 return
             }
             delay(250)
         }
-        service.record("未识别到与 CarLife 画面匹配的车机显示屏")
+        feedback("无法在车机画面打开高德 · $reason。可继续使用 CarLife 自带导航。")
     }
 
     /** HyperOS freezes apps a few seconds after screen off unless their battery policy is unrestricted. */
@@ -2358,7 +2444,6 @@ class MainActivity : ComponentActivity() {
 
 private val Blue = UiColor(0xFF317BE6)
 private val Indigo = UiColor(0xFF584CE2)
-private val CAR_DISPLAYS = setOf("Mirage_car_display", "com.miui.carlink")
 private val Orange = UiColor(0xFFB9500D)
 private val Red = UiColor(0xFFBA3650)
 private val Purple = UiColor(0xFF9E33B7)

@@ -52,6 +52,7 @@ internal val appContributors = listOf(
     SupportContributor("silas-zones", "无极 250RR 仪表适配及实车测试图案验证", "silas-zones"),
     SupportContributor("FANpingan", "Android 荣耀 CarLife 转换盒连接修复", "FANpingan"),
     SupportContributor("colyandtomy", "Android 光阳 H150 实车适配、OPPO Car+ 画布与全屏菜单", "colyandtomy"),
+    SupportContributor("wirket", "Android 小牛 NX 风速 Pro 视频协议与编码适配参考", "wirket"),
     SupportContributor("SHIQI-q", "Android 力刻戈壁 250 仪表适配与实车验证", "SHIQI-q"),
     SupportContributor("tudou213-e", "三阳哈士奇 150 车型适配与二维码配网参考", "tudou213-e"),
     SupportContributor("ZhyGitHu", "Android 三阳巡弋 250 七寸仪表适配与实车验证", "ZhyGitHu"),

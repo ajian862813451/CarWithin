@@ -155,7 +155,7 @@ final class TailingConnection implements AutoCloseable {
             phoneId=prefs.getString("phone_id",null);if(phoneId==null)phoneId=UUID.randomUUID().toString();
             if(!prefs.edit().putString("public",Base64.encodeToString(keys.getPublic().getEncoded(),Base64.NO_WRAP))
                     .putString("private",Base64.encodeToString(keys.getPrivate().getEncoded(),Base64.NO_WRAP)).putString("phone_id",phoneId).commit())
-                throw new IOException("无法保存台铃本机身份");
+                throw new IOException("无法保存投屏本机身份");
         }
     }
     private Socket outbound(int port)throws IOException {
@@ -822,7 +822,7 @@ final class TailingConnection implements AutoCloseable {
             return;
         }
         Socket s=video;
-        if(s==null)throw new IOException("极核视频通道未连接");
+        if(s==null)throw new IOException(brand()+"视频通道未连接");
         s.setSoTimeout(5000);
         if (profile.easyConn()) {
             if (annexB.length < 5 || annexB.length > 8*1024*1024 || Avc.startLength(annexB,0)==0)
@@ -833,6 +833,7 @@ final class TailingConnection implements AutoCloseable {
             if (request.command()!=114 || request.payload().length!=0)
                 throw new IOException("EasyConn 拉帧格式无效");
             var out=s.getOutputStream();
+            if (easyConnFramesSent == 0) listener.peerRequestedFrame();
             if (profile.zontes150D() && easyConnFramesSent == 0) out.write(new byte[8]);
             out.write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(annexB.length).array());
             out.write(annexB);

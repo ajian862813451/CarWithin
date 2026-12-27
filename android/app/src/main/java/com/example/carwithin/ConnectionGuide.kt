@@ -43,6 +43,7 @@ internal val InstrumentModel.setup: String get() = when {
     this == QJ_SAISA_550_ES -> "在钱江仪表打开互联，核对 qj_moto 设备名和地址。连接后还会核对仪表上报的名称和投屏能力。"
     profile?.isZeeho() == true -> "点「扫描 P2P 仪表」，已有连接会排在首位。若没有画面，尝试用原厂应用开启导航投屏，再返回输出设置选择已连接的设备。"
     name.startsWith("CFMOTO_") -> "退出春风 App 的投屏，用车把按键打开仪表互联或 MotoPlay 页面并停留。若有配网码，可从图片读取热点信息。"
+    this == NIU_NX_PRO -> "先用原厂方式打开仪表投屏网络。核对设备名称和地址后选择自己的小牛仪表，确认有权接入该网络再测试。本档仅提供视频链路，不提供热点密码或原厂唤醒。"
     this == LIKEMOTO -> "退出 MotoFUN，在仪表打开手机互联页。首次扫描 P2P 仪表，选择自己的 EASYCONN_5G- 设备。连上后再启动 CarLife。"
     name.startsWith("HONDA_") || this == WUYANG_NWT150_PRO_2025 -> "结束本田原厂应用投屏，打开仪表手机互联页，核对仪表显示的设备名和手机上的连接。"
     this == KYMCO_H150 -> "结束光阳原厂应用投屏，打开仪表手机互联页，核对仪表显示的设备名和手机上的连接。"

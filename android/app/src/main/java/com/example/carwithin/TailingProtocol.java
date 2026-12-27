@@ -12,7 +12,7 @@ public final class TailingProtocol {
     public static Auxiliary readAuxiliary(InputStream in)throws IOException {
         ByteBuffer b=ByteBuffer.wrap(exact(in,8)).order(ByteOrder.LITTLE_ENDIAN);
         int command=b.getShort()&65535,size=b.getShort()&65535,token=b.getInt();
-        if(size>8192)throw new IOException("台铃配套帧超出支持长度");
+        if(size>8192)throw new IOException("仪表配套帧超出支持长度");
         return new Auxiliary(command,token,exact(in,size));
     }
     public static byte[] auxiliary(int command,int token,byte[] payload) {
