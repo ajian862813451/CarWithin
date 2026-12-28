@@ -79,12 +79,23 @@ struct WiFiStartupStability {
     private var since: Double?
     private(set) var lastChange: Double?
 
+    // An address already present at launch needs no transition delay.
+    // A missing initial address, loss or path change still requires settling.
+    private var launchAddress: String?
+    mutating func beginObserving(_ initial: String?) {
+        launchAddress = initial
+        address = initial
+    }
+
     mutating func invalidate() {
+        launchAddress = nil
         address = nil
         since = nil
     }
 
     mutating func stableAddress(_ address: String?, now: Double) -> String? {
+        if let launchAddress, launchAddress == address { return address }
+        launchAddress = nil
         if self.address != address || since == nil {
             self.address = address
             since = now

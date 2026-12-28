@@ -2,6 +2,24 @@ import XCTest
 @testable import TDSCarKitCore
 
 final class WiFiStartupTests: XCTestCase {
+    func testColdStartAndSubsequentNetworkChanges() {
+        var state = WiFiStartupStability()
+        let ip = "192.168.1.21"
+        state.beginObserving(ip)
+        XCTAssertEqual(state.stableAddress(ip, now: 0), ip)
+        XCTAssertNil(state.lastChange)
+        XCTAssertNil(state.stableAddress("192.168.1.22", now: 1))
+        XCTAssertNil(state.stableAddress(ip, now: 2))
+        XCTAssertEqual(state.stableAddress(ip, now: 5), ip)
+        state.invalidate()
+        XCTAssertNil(state.stableAddress(ip, now: 6))
+        XCTAssertEqual(state.stableAddress(ip, now: 9), ip)
+        var offline = WiFiStartupStability()
+        offline.beginObserving(nil)
+        XCTAssertNil(offline.stableAddress(ip, now: 1))
+        XCTAssertEqual(offline.stableAddress(ip, now: 4), ip)
+    }
+
     func testBrowserWaitsForStableAddressAcrossWiFiTransitions() {
         var stability = WiFiStartupStability()
         XCTAssertNil(stability.stableAddress("192.168.1.2", now: 0))
