@@ -14,15 +14,11 @@ import android.content.ServiceConnection
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.hardware.display.DisplayManager
-import android.graphics.Bitmap
 import android.net.Uri
-import android.os.Handler
-import android.os.Looper
-import android.view.PixelCopy
+import android.graphics.SurfaceTexture
+import android.view.TextureView
 import android.view.ViewConfiguration
 import kotlin.math.abs
-import android.view.SurfaceHolder
-import android.view.SurfaceView
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
@@ -49,7 +45,11 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
@@ -78,6 +78,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -108,6 +109,11 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.foundation.border
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.contentDescription
@@ -124,6 +130,7 @@ import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.input.pointer.pointerInput
@@ -141,7 +148,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color as UiColor
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -158,7 +167,7 @@ private val instrumentBrands = listOf(
     "台铃" to listOf(InstrumentModel.TAILING, InstrumentModel.TAILING_SEVEN),
     "极核" to listOf(InstrumentModel.ZEEHO, InstrumentModel.ZEEHO_AE5I, InstrumentModel.ZEEHO_SEPLUS, InstrumentModel.ZEEHO_AE2, InstrumentModel.ZEEHO_AE4I, InstrumentModel.ZEEHO_AE6, InstrumentModel.ZEEHO_AE3),
     "春风" to listOf(InstrumentModel.CFMOTO_5, InstrumentModel.CFMOTO_62, InstrumentModel.CFMOTO_700MT,
-        InstrumentModel.CFMOTO_800MT, InstrumentModel.CFMOTO_800MTX, InstrumentModel.CFMOTO_675SRR, InstrumentModel.CFMOTO_500SR,
+        InstrumentModel.CFMOTO_800MT, InstrumentModel.CFMOTO_800MT_COMPAT, InstrumentModel.CFMOTO_800MTX, InstrumentModel.CFMOTO_675SRR, InstrumentModel.CFMOTO_500SR,
         InstrumentModel.CFMOTO_450MT, InstrumentModel.CFMOTO_450NK, InstrumentModel.CFMOTO_675NK, InstrumentModel.CFMOTO_800NK_STANDARD, InstrumentModel.CFMOTO_800NK_ADVANCED),
     "本田" to listOf(InstrumentModel.HONDA_NS150LA, InstrumentModel.HONDA_NS125LA, InstrumentModel.HONDA_NS150GX, InstrumentModel.HONDA_NWG150, InstrumentModel.HONDA_NWZ150, InstrumentModel.HONDA_NWF150, InstrumentModel.WUYANG_NWT150_PRO_2025,
         InstrumentModel.WUYANG_NWT150_COMPAT),
@@ -180,16 +189,37 @@ private val instrumentBrands = listOf(
         InstrumentModel.KOVE_450RR_ERYA, InstrumentModel.KOVE_450RR_MAN_ISLAND_1, InstrumentModel.KOVE_450R_2024, InstrumentModel.KOVE_450RR_MAN_ISLAND_2, InstrumentModel.KOVE_450RR_HP, InstrumentModel.KOVE_450R, InstrumentModel.KOVE_450_RALLY, InstrumentModel.KOVE_800X, InstrumentModel.KOVE_800X_HARD, InstrumentModel.KOVE_800X_TRAVEL_2023,
         InstrumentModel.KOVE_800X_TRAVEL_2024),
     "摩托莫里尼" to listOf(InstrumentModel.MORINI_XCAPE_1200),
+    "荣 250" to listOf(InstrumentModel.RONG250),
 )
 
 class MainActivity : ComponentActivity() {
     private var projection by mutableStateOf<ProjectionService?>(null)
+    private var previewBeforeJovi = false
+    private var choosingTarget by mutableStateOf(false)
+    private var findingDevices by mutableStateOf(false)
+    private var welcome by mutableStateOf(false)
+    private var choosingHost by mutableStateOf(false)
+    private var choosingPeer by mutableStateOf(false)
+    private val nearbyPermission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        if (hasWifiPermission()) { projection?.discoverNearby() } else {
+            android.widget.Toast.makeText(this, "请允许附近设备或精确位置后再查找", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun requestNearby() {
+        if (hasWifiPermission()) projection?.discoverNearby()
+        else nearbyPermission.launch(if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES)
+            else arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
+    }
+
     private var wifiPermissionDenied by mutableStateOf(false)
     private var apRequest by mutableStateOf(0)
     private var bound = false
     private var resumed by mutableStateOf(false)
     private var floatingPreview by mutableStateOf(false)
     private var honorAdapterNeedsHost by mutableStateOf(false)
+    private var needsHonorSetup by mutableStateOf(false)
+    private var showJoviBluetooth by mutableStateOf(false)
     private var showHostSetup by mutableStateOf(false)
     private val navigationPreferences by lazy { getSharedPreferences("android_navigation", MODE_PRIVATE) }
     private var fullAmapEnabled by mutableStateOf(false)
@@ -249,7 +279,9 @@ class MainActivity : ComponentActivity() {
     }
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
-            projection = (binder as ProjectionService.LocalBinder).service
+            val service = (binder as ProjectionService.LocalBinder).service
+            if (service.state.value.model != InstrumentModel.BROWSER) welcome = false
+            projection = service
             if (resumed) projection?.resumeAntBattery()
             runCarLifeShortcut()
         }
@@ -268,6 +300,9 @@ class MainActivity : ComponentActivity() {
         }
     }
     private val instrumentHotspotPermission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        projection?.inspectConnections()
+    }
+    private val scanHotspotPermission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         apRequest++
     }
     private val thinkerRidePermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -365,6 +400,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         fullAmapEnabled = Build.VERSION.SDK_INT >= 29 && navigationPreferences.getBoolean("full_amap", false)
         enableEdgeToEdge()
+        welcome = intent.action == Intent.ACTION_MAIN && !hostPreferences.contains("target_guide") &&
+            getSharedPreferences("projection", MODE_PRIVATE).all.isEmpty()
         val savedHost = hostPreferences.getString("carlife_host", null)
         preferredHost = LocalCarLifeHost.entries.firstOrNull { it.name == savedHost }
         bound = bindService(Intent(this, ProjectionService::class.java), connection, Context.BIND_AUTO_CREATE)
@@ -383,9 +420,11 @@ class MainActivity : ComponentActivity() {
 
     private fun refreshCarLifeHosts() {
         installedHosts = LocalCarLifeHost.installed(this)
-        honorAdapterNeedsHost = LocalCarLifeHost.honorAdapterNeedsSeparateHost { name ->
-            runCatching { packageManager.getPackageInfo(name, 0) }.isSuccess
+        val enabled: (String) -> Boolean = { name ->
+            runCatching { packageManager.getApplicationInfo(name, 0).enabled }.getOrDefault(false)
         }
+        honorAdapterNeedsHost = LocalCarLifeHost.honorAdapterNeedsSeparateHost(enabled)
+        needsHonorSetup = LocalCarLifeHost.needsHonorSetup(enabled)
         if (selectedHost != null) showHostSetup = false
     }
 
@@ -414,18 +453,36 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun startLocalCarLife(service: ProjectionService) {
+    private fun startLocalCarLife(service: ProjectionService, checkBluetooth: Boolean = true, preview: Boolean = false) {
         val host = requireCarLifeHost(service) ?: return
+        if (checkBluetooth && host == LocalCarLifeHost.VIVO_JOVI) {
+            val connected = runCatching {
+                getSystemService(android.media.AudioManager::class.java)
+                    .getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS)
+                    .any { isJoviBluetoothOutput(it.type) }
+            }.getOrNull()
+            if (connected == false) {
+                previewBeforeJovi = preview
+                showJoviBluetooth = true
+                return
+            }
+        }
         val live = service.state.value
-        if (live.model == InstrumentModel.LIKEMOTO && !live.connected && !live.connecting && hasWifiPermission() &&
+        if (!preview && live.model == InstrumentModel.LIKEMOTO && !live.connected && !live.connecting && hasWifiPermission() &&
             service.connectRememberedPeer(launchWhenReady = true)) return
-        launchLocalCarLife(service, host)
+        launchLocalCarLife(service, host, preview = preview)
     }
 
-    private fun launchLocalCarLife(service: ProjectionService, host: LocalCarLifeHost) {
+    private fun launchLocalCarLife(service: ProjectionService, host: LocalCarLifeHost, checkSetup: Boolean = true, preview: Boolean = false) {
+        // Installation and consent may take longer than the connection timeout.
+        if (checkSetup && host == LocalCarLifeHost.HONOR && needsHonorSetup) {
+            service.cancelPendingCarLifeStart()
+            host.launch(this, service::record)
+            return
+        }
         amapRequest++
         amapFeedback = null
-        if (!service.startCarLife(withInstrument = true, canReconnect = hasWifiPermission(), host = host)) return
+        if (!service.startCarLife(withInstrument = !preview, canReconnect = hasWifiPermission(), host = host)) return
         service.setFullAmapPending(fullAmapEnabled)
         if (usesStartupManager) service.record("若退到后台或锁屏后画面停止，请检查 CarWithin 和车联组件的「允许后台活动」设置")
         else if (fullAmapEnabled && !unrestricted) service.record("省电策略可能影响锁屏投屏")
@@ -485,7 +542,7 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
-    private enum class Page { HOME, SETTINGS, OUTPUT, VEHICLES, VEHICLE_NAME, BATTERY, BATTERY_DEVICE, BATTERY_SUPPORT, BATTERY_CARD, BATTERY_FIELDS, BATTERY_RECORDS, BATTERY_DETAILS, SOUND, ABOUT, HISTORY, DIAGNOSTICS, COFFEE, THANKS, SUPPORT_INFO, FULLSCREEN }
+    private enum class Page { HOME, SETTINGS, DISPLAY, KEYS, OUTPUT, VEHICLES, VEHICLE_NAME, BATTERY, BATTERY_DEVICE, BATTERY_SUPPORT, BATTERY_CARD, BATTERY_FIELDS, BATTERY_RECORDS, BATTERY_DETAILS, SOUND, ABOUT, HISTORY, DIAGNOSTICS, COFFEE, THANKS, SUPPORT_INFO, FULLSCREEN }
 
     @Composable
     private fun Interface() {
@@ -495,6 +552,7 @@ class MainActivity : ComponentActivity() {
             pairingParent = page
             page = Page.VEHICLES
         }
+        var diagnosticsParent by rememberSaveable { mutableStateOf(Page.SETTINGS) }
         var outputParent by rememberSaveable { mutableStateOf(Page.HOME) }
         var coffeeFromSettings by rememberSaveable { mutableStateOf(false) }
         var supportRoot by rememberSaveable { mutableStateOf(Page.COFFEE) }
@@ -506,7 +564,7 @@ class MainActivity : ComponentActivity() {
             Page.HOME -> 0
             Page.OUTPUT -> if (outputParent == Page.SETTINGS) 2 else 1
             Page.SETTINGS, Page.FULLSCREEN -> 1
-            Page.ABOUT, Page.DIAGNOSTICS, Page.VEHICLES, Page.VEHICLE_NAME, Page.BATTERY, Page.SOUND -> 2
+            Page.DISPLAY, Page.KEYS, Page.ABOUT, Page.DIAGNOSTICS, Page.VEHICLES, Page.VEHICLE_NAME, Page.BATTERY, Page.SOUND -> 2
             Page.COFFEE, Page.THANKS -> (if (supportRoot == Page.THANKS) 3 else 2) + if (destination == supportRoot) 0 else 1
             Page.BATTERY_DEVICE, Page.BATTERY_SUPPORT, Page.BATTERY_CARD, Page.BATTERY_RECORDS, Page.BATTERY_DETAILS, Page.HISTORY -> 3
             Page.BATTERY_FIELDS -> 4
@@ -514,25 +572,6 @@ class MainActivity : ComponentActivity() {
         }
         var checking by remember { mutableStateOf(false) }
         var tryingMirror by remember { mutableStateOf(false) }
-        var fullscreenMenuOpen by remember { mutableStateOf(false) }
-        // 0 = drawer fully hidden, 1 = fully open. Dragging snaps this value so the drawer follows the finger;
-        // releasing animates it to the nearest settled state.
-        val fullscreenDrawerProgress = remember { Animatable(0f) }
-        val fullscreenDrawerScope = rememberCoroutineScope()
-        fun setFullscreenMenuOpen(open: Boolean, animate: Boolean = true) {
-            fullscreenMenuOpen = open
-            fullscreenDrawerScope.launch {
-                if (animate) {
-                    fullscreenDrawerProgress.animateTo(
-                        if (open) 1f else 0f,
-                        tween(if (open) 220 else 180, easing = FastOutSlowInEasing),
-                    )
-                } else {
-                    fullscreenDrawerProgress.snapTo(if (open) 1f else 0f)
-                }
-            }
-        }
-        var fullscreenMenuHint by remember { mutableStateOf(false) }
         var result by remember { mutableStateOf<UpdateResult?>(null) }
         var releaseDetails by remember { mutableStateOf<AndroidReleaseDetails?>(null) }
         var downloadingUpdate by remember { mutableStateOf<Pair<AndroidUpdates.Update, Boolean>?>(null) }
@@ -541,6 +580,12 @@ class MainActivity : ComponentActivity() {
         val service = projection
         val state = service?.state?.collectAsState()?.value ?: ProjectionState()
         val pageState = rememberSaveableStateHolder()
+        LaunchedEffect(service, resumed, state.browserLaunchPending) {
+            if (resumed && service != null) {
+                service.consumeBrowserLaunch()?.launch(this@MainActivity, service::record)
+            }
+        }
+        val previewHost = remember { PreviewHostState() }
         LaunchedEffect(resumed, state.pictureReady, state.fullAmapPending) {
             if (resumed && state.pictureReady && state.fullAmapPending && service != null) {
                 // The car host can still bring its default navigation to the front after the first video frame.
@@ -550,9 +595,10 @@ class MainActivity : ComponentActivity() {
                 service.setFullAmapPending(false)
             }
         }
-        LaunchedEffect(service, resumed, state.pendingCarLifeStart, state.connected) {
+        LaunchedEffect(service, resumed, state.pendingCarLifeStart, state.connected, page) {
             if (service != null && resumed && state.pendingCarLifeStart && state.connected && !state.carLifeRunning) {
-                requireCarLifeHost(service)?.let { launchLocalCarLife(service, it) }
+                service.cancelPendingCarLifeStart()
+                if (page == Page.HOME) startLocalCarLife(service)
             }
         }
         val idle = service != null && !state.carLifeRunning && !state.outputRunning && !state.connecting
@@ -569,7 +615,7 @@ class MainActivity : ComponentActivity() {
                 var listing: SharedApk? = null
                 fun canShow(): Boolean {
                     val live = projection?.state?.value ?: return false
-                    return resumed && !showHostSetup && !showBackgroundHelp && !live.carLifeRunning && !live.outputRunning && !live.connecting &&
+                    return resumed && !findingDevices && !choosingTarget && !welcome && !showHostSetup && !showJoviBluetooth && !showBackgroundHelp && !live.carLifeRunning && !live.outputRunning && !live.connecting &&
                         result == null && releaseDetails === notice && page == (if (manual) Page.ABOUT else Page.HOME)
                 }
                 fun showMirror(apk: SharedApk) {
@@ -618,17 +664,43 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        val canAutoCheck = resumed && idle && !showHostSetup && !showBackgroundHelp && !checking && downloadingUpdate == null &&
+        val homeIdle = resumed && !findingDevices && !choosingTarget && !welcome && page == Page.HOME && !state.carLifeRunning && !state.outputRunning && !showHostSetup && !showJoviBluetooth
+        LaunchedEffect(service, homeIdle, state.model, state.connected) {
+            if (!homeIdle || state.connected || state.connecting || state.pendingCarLifeStart || service == null) return@LaunchedEffect
+            val model = state.model
+            if (model.quickAp) service.refreshHotspot()
+            if (model.quickPeer && !state.scanning && hasWifiPermission() && service.state.value.hotspot?.let { model.quickAddress(it) } == null) {
+                service.discoverNearby()
+            }
+            while (model.quickAp) {
+                delay(3000)
+                service.refreshHotspot()
+            }
+        }
+        LaunchedEffect(service, resumed, page) {
+            if (!resumed || (page != Page.HOME && !findingDevices)) service?.stopDiscovery()
+        }
+        val choosing = choosingTarget || choosingHost || choosingPeer || findingDevices || welcome
+        if (findingDevices && service != null) {
+            NearbyDevices(service, state, resumed, selecting = choosingTarget,
+                wifi = { open("", android.provider.Settings.ACTION_WIFI_SETTINGS) },
+                dismiss = { findingDevices = false })
+        }
+        LaunchedEffect(service, resumed, page, choosing) {
+            if (!resumed || page != Page.HOME || choosing) service?.cancelWake()
+        }
+        val canAutoCheck = resumed && idle && !choosing && !state.pendingCarLifeStart && !showHostSetup && !showJoviBluetooth && !showBackgroundHelp && !checking && downloadingUpdate == null &&
             releaseDetails == null && result == null && page == Page.HOME
-        LaunchedEffect(canAutoCheck, service, state.model, selectedHost) {
-            if (canAutoCheck && service != null && service.automatic(state.model) && selectedHost != null) {
+        LaunchedEffect(canAutoCheck, service, state.model, selectedHost, needsHonorSetup, state.connected) {
+            if (canAutoCheck && service != null && service.automatic(state.model) && selectedHost != null &&
+                !(selectedHost == LocalCarLifeHost.HONOR && needsHonorSetup)) {
+                delay(if (state.connected) 350L else 1500L)
                 while (true) {
-                    delay(2500)
                     if (service.instrumentReady(hasWifiPermission()) && resumed && page == Page.HOME) {
                         startLocalCarLife(service)
                         break
                     }
-
+                    delay(2500)
                 }
             }
         }
@@ -653,7 +725,8 @@ class MainActivity : ComponentActivity() {
         fun back() {
             page = when (page) {
                 Page.VEHICLES -> pairingParent
-                Page.ABOUT, Page.DIAGNOSTICS, Page.VEHICLE_NAME, Page.BATTERY, Page.SOUND -> Page.SETTINGS
+                Page.DIAGNOSTICS -> diagnosticsParent
+                Page.DISPLAY, Page.KEYS, Page.ABOUT, Page.VEHICLE_NAME, Page.BATTERY, Page.SOUND -> Page.SETTINGS
                 Page.BATTERY_FIELDS -> Page.BATTERY_CARD
                 Page.BATTERY_DEVICE, Page.BATTERY_SUPPORT, Page.BATTERY_CARD, Page.BATTERY_RECORDS, Page.BATTERY_DETAILS -> Page.BATTERY
                 Page.HISTORY -> Page.ABOUT
@@ -683,19 +756,6 @@ class MainActivity : ComponentActivity() {
             updateImmersiveFullscreen(immersiveFullscreen)
             onDispose { if (immersiveFullscreen) updateImmersiveFullscreen(false) }
         }
-        LaunchedEffect(immersiveFullscreen) {
-            if (!immersiveFullscreen) {
-                setFullscreenMenuOpen(false, animate = false)
-                fullscreenMenuHint = false
-                return@LaunchedEffect
-            }
-            if (!navigationPreferences.getBoolean("fullscreen_drawer_hint_seen_v2", false)) {
-                navigationPreferences.edit().putBoolean("fullscreen_drawer_hint_seen_v2", true).apply()
-                fullscreenMenuHint = true
-                delay(3_200)
-                fullscreenMenuHint = false
-            }
-        }
         val fullscreenLandscape = page == Page.FULLSCREEN && !floatingPreview && service != null && state.width >= state.height
         DisposableEffect(fullscreenLandscape) {
             requestedOrientation = if (fullscreenLandscape) {
@@ -707,6 +767,10 @@ class MainActivity : ComponentActivity() {
                 requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             }
         }
+        Box(
+            Modifier.fillMaxSize()
+                .onGloballyPositioned { previewHost.updateRootOrigin(it.positionInRoot()) },
+        ) {
         if (inFullscreen) {
             BoxWithConstraints(Modifier.fillMaxSize().background(UiColor(0xFF030819))) {
                 val videoRatio = state.width.toFloat() / state.height.coerceAtLeast(1)
@@ -717,165 +781,14 @@ class MainActivity : ComponentActivity() {
                     Modifier.fillMaxWidth().aspectRatio(videoRatio)
                 }
                 Box(fit.align(Alignment.Center)) {
-                    AndroidView(modifier = Modifier.fillMaxSize(), factory = { previewView(it, service) })
-                    val card by service.batteryCard.frame.collectAsState()
-                    BatteryOverlay(card, Modifier.fillMaxSize())
-                }
-                if (!floatingPreview) {
-                    val drawerWidth = (maxWidth * 0.38f).coerceAtMost(360.dp)
-                        .coerceAtLeast(minOf(280.dp, maxWidth * 0.86f))
-                    val density = LocalDensity.current
-                    val drawerWidthPx = with(density) { drawerWidth.toPx() }
-                    val openThreshold = with(density) { 24.dp.toPx() }
-                    val closeThreshold = with(density) { 48.dp.toPx() }
-                    // Keep the activation strip narrow so the map remains touchable:
-                    // swipe left to open the drawer, including gestures that start right at the bezel.
-                    Box(
-                        Modifier
-                            .align(Alignment.CenterEnd)
-                            .fillMaxHeight(0.65f)
-                            .width(24.dp)
-                            .systemGestureExclusion()
-                            .pointerInput(drawerWidthPx) {
-                                var drag = 0f
-                                var startProgress = 0f
-                                var snapJob: Job? = null
-                                detectHorizontalDragGestures(
-                                    onDragStart = {
-                                        drag = 0f
-                                        startProgress = fullscreenDrawerProgress.value
-                                    },
-                                    onHorizontalDrag = { change, dragAmount ->
-                                        drag += dragAmount
-                                        change.consume()
-                                        snapJob?.cancel()
-                                        snapJob = fullscreenDrawerScope.launch {
-                                            fullscreenDrawerProgress.snapTo(
-                                                (startProgress - drag / drawerWidthPx).coerceIn(0f, 1f),
-                                            )
-                                        }
-                                    },
-                                    onDragEnd = {
-                                        snapJob?.cancel()
-                                        if (drag <= -openThreshold) {
-                                            fullscreenMenuHint = false
-                                            setFullscreenMenuOpen(true)
-                                        } else {
-                                            setFullscreenMenuOpen(false)
-                                        }
-                                    },
-                                    onDragCancel = {
-                                        snapJob?.cancel()
-                                        setFullscreenMenuOpen(false)
-                                    },
-                                )
-                            },
+                    PreviewSlotBox(
+                        host = previewHost,
+                        kind = PreviewSlotKind.Fullscreen,
+                        active = true,
+                        radius = 0.dp,
+                        border = null,
+                        modifier = Modifier.fillMaxSize(),
                     )
-                    BackHandler(enabled = fullscreenMenuOpen) { setFullscreenMenuOpen(false) }
-                    if (fullscreenDrawerProgress.value > 0f || fullscreenMenuOpen) {
-                        Box(
-                            Modifier
-                                .fillMaxSize()
-                                .graphicsLayer { alpha = fullscreenDrawerProgress.value * 0.45f }
-                                .background(UiColor.Black)
-                                .pointerInput(Unit) { detectTapGestures { setFullscreenMenuOpen(false) } },
-                        )
-                    }
-                    // Offset (not graphicsLayer translation) keeps hit testing aligned with the visible drawer.
-                    Surface(
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .fillMaxHeight()
-                            .width(drawerWidth)
-                            .offset {
-                                IntOffset(
-                                    (drawerWidthPx * (1f - fullscreenDrawerProgress.value)).roundToInt(),
-                                    0,
-                                )
-                            }
-                            .systemGestureExclusion()
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                onClick = {},
-                            )
-                            .pointerInput(drawerWidthPx) {
-                                var drag = 0f
-                                var startProgress = 1f
-                                var snapJob: Job? = null
-                                detectHorizontalDragGestures(
-                                    onDragStart = {
-                                        drag = 0f
-                                        startProgress = fullscreenDrawerProgress.value
-                                    },
-                                    onHorizontalDrag = { change, dragAmount ->
-                                        drag += dragAmount
-                                        if (drag > 0f) change.consume()
-                                        snapJob?.cancel()
-                                        snapJob = fullscreenDrawerScope.launch {
-                                            fullscreenDrawerProgress.snapTo(
-                                                (startProgress - drag / drawerWidthPx).coerceIn(0f, 1f),
-                                            )
-                                        }
-                                    },
-                                    onDragEnd = {
-                                        snapJob?.cancel()
-                                        setFullscreenMenuOpen(drag < closeThreshold)
-                                    },
-                                    onDragCancel = {
-                                        snapJob?.cancel()
-                                        setFullscreenMenuOpen(true)
-                                    },
-                                )
-                            },
-                        color = MaterialTheme.colorScheme.surface,
-                        contentColor = MaterialTheme.colorScheme.onSurface,
-                        shape = RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp),
-                        tonalElevation = 3.dp,
-                        shadowElevation = 12.dp,
-                    ) {
-                        Column(
-                            Modifier
-                                .fillMaxSize()
-                                .safeDrawingPadding()
-                                .verticalScroll(rememberScrollState())
-                                .padding(vertical = 8.dp),
-                        ) {
-                            FullscreenDrawerAction("退出全屏") {
-                                setFullscreenMenuOpen(false)
-                                back()
-                            }
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                                modifier = Modifier.padding(horizontal = 16.dp))
-                            if (state.carLifeRunning && packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
-                                FullscreenDrawerAction("悬浮窗") {
-                                    setFullscreenMenuOpen(false)
-                                    openFloatingWindow(state)
-                                }
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                                    modifier = Modifier.padding(horizontal = 16.dp))
-                            }
-                            FullscreenDrawerAction("停止 CarLife", danger = true) {
-                                setFullscreenMenuOpen(false)
-                                service.stopCarLife()
-                                back()
-                            }
-                        }
-                    }
-                    AnimatedVisibility(
-                        visible = fullscreenMenuHint,
-                        modifier = Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(bottom = 28.dp),
-                        enter = fadeIn(tween(200)),
-                        exit = fadeOut(tween(300)),
-                        label = "CarLife fullscreen hint",
-                    ) {
-                        Text("从屏幕右侧边缘向左滑，打开全屏菜单",
-                            modifier = Modifier
-                                .background(UiColor.Black.copy(alpha = 0.74f), RoundedCornerShape(20.dp))
-                                .padding(horizontal = 18.dp, vertical = 10.dp),
-                            color = UiColor.White,
-                            style = MaterialTheme.typography.bodyMedium)
-                    }
                 }
             }
         } else {
@@ -887,7 +800,9 @@ class MainActivity : ComponentActivity() {
                         val title = when (page) {
                             Page.HOME -> "CarWithin"
                             Page.SETTINGS -> "设置"
-                            Page.OUTPUT -> "输出设置"
+                            Page.OUTPUT -> if (state.model.isInstrument) "仪表连接" else "浏览器访问"
+                            Page.DISPLAY -> "画面与布局"
+                            Page.KEYS -> "车把按键"
                             Page.VEHICLES -> "车辆配对"
                             Page.VEHICLE_NAME -> "车辆名称与按钮"
                             Page.BATTERY -> "电池与 BMS"
@@ -900,15 +815,18 @@ class MainActivity : ComponentActivity() {
                             Page.SOUND -> "声音"
                             Page.ABOUT -> "关于"
                             Page.HISTORY -> "版本记录"
-                            Page.DIAGNOSTICS -> "诊断与实验"
+                            Page.DIAGNOSTICS -> "反馈与诊断"
                             Page.COFFEE -> "请我喝杯咖啡"
                             Page.THANKS -> "赞赏与支持"
                             Page.SUPPORT_INFO -> "名单说明"
                             Page.FULLSCREEN -> "CarLife"
                         }
-                        Text(title, modifier = Modifier.align(Alignment.Center).padding(horizontal = 56.dp),
-                            textAlign = TextAlign.Center,
-                            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        val rootPage = page == Page.HOME || page == Page.SETTINGS
+                        Text(title, modifier = if (rootPage) Modifier.align(Alignment.CenterStart).padding(start = 4.dp, end = 56.dp)
+                            else Modifier.align(Alignment.Center).padding(horizontal = 56.dp),
+                            textAlign = if (rootPage) TextAlign.Start else TextAlign.Center,
+                            style = if (rootPage) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold)
                         if (page != Page.HOME && page != Page.SETTINGS) {
                             NavigationButton(Icons.AutoMirrored.Outlined.ArrowBack, "返回",
                                 Modifier.align(Alignment.CenterStart), onClick = ::back)
@@ -945,15 +863,32 @@ class MainActivity : ComponentActivity() {
                             )
                             return@SaveableStateProvider
                         }
+                        val scrollState = rememberScrollState()
                         Column(
-                            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                                .padding(horizontal = 20.dp, vertical = 18.dp),
-                            verticalArrangement = Arrangement.spacedBy(22.dp),
+                            Modifier.fillMaxSize()
+                                .onGloballyPositioned { coordinates ->
+                                    val topLeft = coordinates.positionInRoot()
+                                    previewHost.updateHomeViewport(
+                                        Rect(
+                                            topLeft.x,
+                                            topLeft.y,
+                                            topLeft.x + coordinates.size.width,
+                                            topLeft.y + coordinates.size.height,
+                                        ),
+                                    )
+                                }
+                                .verticalScroll(scrollState)
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(if (visiblePage == Page.HOME) 12.dp else 18.dp),
                         ) {
                             when (visiblePage) {
                                 Page.HOME -> {
                                     if (service == null) Text("正在启动投屏服务…")
-                                    else Home(service, state, { showOutput(Page.HOME) }, ::showPairing, { page = Page.FULLSCREEN }, visiblePage == page)
+                                    else Home(service, state, { showOutput(Page.HOME) }, ::showPairing, { page = Page.FULLSCREEN },
+                                        visiblePage == page, previewHost, scrollState) {
+                                        diagnosticsParent = Page.HOME
+                                        page = Page.DIAGNOSTICS
+                                    }
                                 }
                                 Page.OUTPUT -> if (service != null) Output(service, state, ::showPairing)
                                 Page.VEHICLES -> if (service != null) VehiclePairing(service, state)
@@ -992,9 +927,21 @@ class MainActivity : ComponentActivity() {
                                 Page.BATTERY_DETAILS -> if (service != null) BatteryDetailSettings(service)
                                 Page.SOUND -> if (service != null) SoundSettings(service, state)
                                 Page.SETTINGS -> {
-                                    Group("连接与输出") {
+                                    Group("连接与设备") {
                                         if (service != null) ModelSelector(service, state)
-                                        else Setting(Icons.Outlined.Share, Indigo, "当前输出", (state.imported?.name ?: state.model.title), enabled = false)
+                                        else Setting(Icons.Outlined.Share, Indigo, "投屏目标", state.model.title, enabled = false)
+                                        Rule()
+                                        HostSelector(state)
+                                        Rule()
+                                        Setting(ImageVector.vectorResource(R.drawable.ic_output_screen), Blue,
+                                            if (state.model.isInstrument) "仪表连接" else "浏览器访问",
+                                            if (state.model.isInstrument) (if (state.connected) "已连接" else state.model.connectionMethod) else "局域网") {
+                                            showOutput(Page.SETTINGS)
+                                        }
+                                        Rule()
+                                        Setting(Icons.Outlined.Settings, Blue, "Wi-Fi 与网络", "系统设置", external = true) {
+                                            open("", android.provider.Settings.ACTION_WIFI_SETTINGS)
+                                        }
                                         if (service != null && state.model.supportsVehicleBle) {
                                             val ble by service.vehicleBle.state.collectAsState()
                                             Rule()
@@ -1002,35 +949,82 @@ class MainActivity : ComponentActivity() {
                                                 showPairing()
                                             }
                                         }
-                                        Rule()
-                                        Setting(Icons.Outlined.Build, Gray, "输出设置") { showOutput(Page.SETTINGS) }
-                                        if (service != null) {
-                                            var presets by remember { mutableStateOf(false) }
-                                            Rule()
-                                            Setting(Icons.Outlined.Share, Blue, "车型预设", enabled = state.canChangeModel,
-                                                subtitle = if (state.canChangeModel) null else "停播后可导入与管理") { presets = true }
-                                            if (presets) VehicleProfileDialog(service) { presets = false }
-                                        }
-                                    }
-                                    Group("CarLife") {
-                                        Box {
-                                            var hostsExpanded by remember { mutableStateOf(false) }
-                                            val hostLabel = if (preferredHost in installedHosts) selectedHost?.title
-                                                else selectedHost?.let { "自动 · ${it.title}" } ?: "自动"
-                                            Setting(Icons.Outlined.Build, Blue, "本机车联组件", hostLabel,
-                                                enabled = !state.carLifeRunning, selector = true) { hostsExpanded = true }
-                                            DropdownMenu(hostsExpanded, { hostsExpanded = false }) {
-                                                (listOf(null) + installedHosts).forEach { host ->
-                                                    DropdownMenuItem(text = { Text(host?.title ?: "自动") }, onClick = {
-                                                        preferredHost = host
-                                                        hostPreferences.edit().putString("carlife_host", host?.name).apply()
-                                                        hostsExpanded = false
-                                                    })
-                                                }
-                                            }
-                                        }
                                     }
                                     Group("画面与声音") {
+                                        val size = state.browserPlan(selectedHost)
+                                        Setting(ImageVector.vectorResource(R.drawable.ic_frame_speed), Green, "画面与布局",
+                                            when {
+                                                state.pictureReady -> "${state.width}×${state.height}"
+                                                state.model.isInstrument -> "跟随车型"
+                                                else -> "${size.first}×${size.second}"
+                                            }) { page = Page.DISPLAY }
+                                        Rule()
+                                        Setting(Icons.Outlined.PlayArrow, Orange, "声音输出",
+                                            if (!state.model.isInstrument && state.browserSound) "Wi-Fi 伴音" else "手机或蓝牙") { page = Page.SOUND }
+                                        if (Build.VERSION.SDK_INT >= 29) {
+                                            Rule()
+                                            Setting(Icons.AutoMirrored.Outlined.ArrowForward, Blue, "高德完整地图",
+                                                subtitle = if (selectedHost == LocalCarLifeHost.XIAOMI)
+                                                    "CarWith 卡片无法在此切换路线。完整地图打开后，请在高德选择骑行或电动车路线。" else null,
+                                                trailing = {
+                                                Switch(fullAmapEnabled, onCheckedChange = { enabled ->
+                                                    amapRequest++
+                                                    amapFeedback = null
+                                                    fullAmapEnabled = enabled
+                                                    if (!enabled) projection?.setFullAmapPending(false)
+                                                    navigationPreferences.edit().putBoolean("full_amap", enabled).apply()
+                                                })
+                                            })
+                                        }
+                                    }
+                                    if (Build.VERSION.SDK_INT >= 29 || state.model.canProbe) Group("后台与自动化") {
+                                        if (Build.VERSION.SDK_INT >= 29) {
+                                            if (usesStartupManager) {
+                                                Setting(Icons.Outlined.CheckCircle, Blue, "后台与锁屏", "设置说明") {
+                                                    showBackgroundHelp = true
+                                                }
+                                            } else {
+                                                Setting(Icons.Outlined.CheckCircle, if (unrestricted) Green else Orange, "锁屏继续投屏",
+                                                    if (unrestricted) "已允许" else "去设置", external = !unrestricted) { openAppDetails() }
+                                            }
+                                        }
+                                        if (service != null && state.model.canProbe) {
+                                            if (Build.VERSION.SDK_INT >= 29) Rule()
+                                            AutomaticStart(service, state)
+                                        }
+                                    }
+                                    Group("车辆与配件") {
+                                        Setting(Icons.Outlined.Build, Blue, "车辆名称与按钮") { page = Page.VEHICLE_NAME }
+                                        if (state.model.isInstrument) {
+                                            Rule()
+                                            Setting(Icons.Outlined.Settings, Gray, "车把按键", "实验") { page = Page.KEYS }
+                                        }
+                                        Rule()
+                                        Setting(Icons.Outlined.CheckCircle, Green, "电池与 BMS") { page = Page.BATTERY }
+                                    }
+                                    Group("帮助与支持") {
+                                        Setting(Icons.AutoMirrored.Outlined.List, Orange, "使用说明") {
+                                            result = UpdateResult("使用说明", state.model.usage)
+                                        }
+                                        Rule()
+                                        Setting(Icons.Outlined.FavoriteBorder, Red, "关注作者", "抖音", external = true) { open("https://v.douyin.com/x64M2NbYj0A/") }
+                                        Rule()
+                                        Setting(ImageVector.vectorResource(R.drawable.ic_support_coffee), Orange, "请我喝杯咖啡", "支付宝") {
+                                            supportRoot = Page.COFFEE
+                                            coffeeFromSettings = true
+                                            page = Page.COFFEE
+                                        }
+                                        Rule()
+                                        Setting(Icons.Outlined.Build, Indigo, "反馈与诊断", "导出日志") {
+                                            diagnosticsParent = Page.SETTINGS
+                                            page = Page.DIAGNOSTICS
+                                        }
+                                        Rule()
+                                        Setting(Icons.Outlined.Info, Blue, "关于", BuildConfig.VERSION_NAME) { page = Page.ABOUT }
+                                    }
+                                }
+                                Page.DISPLAY -> {
+                                    Group("画面参数") {
                                         if (service != null && state.model.isInstrument) {
                                             var editingArea by remember(state.model) { mutableStateOf(false) }
                                             Setting(Icons.Outlined.Build, Gray, "显示区域",
@@ -1056,102 +1050,56 @@ class MainActivity : ComponentActivity() {
                                                 }
                                             }
                                         }
-                                        Rule()
-                                        Setting(Icons.Outlined.PlayArrow, Orange, "声音",
-                                            if (state.model == InstrumentModel.BROWSER && state.browserSound) "Wi-Fi 伴音" else "手机输出") { page = Page.SOUND }
-                                        Rule()
-                                        Setting(Icons.Outlined.Build, Blue, "车辆名称与按钮") { page = Page.VEHICLE_NAME }
-                                    }
-                                    if (Build.VERSION.SDK_INT >= 29) {
-                                        Group("导航") {
-                                            Setting(Icons.AutoMirrored.Outlined.ArrowForward, Blue, "高德完整地图", trailing = {
-                                                Switch(fullAmapEnabled, onCheckedChange = { enabled ->
-                                                    amapRequest++
-                                                    amapFeedback = null
-                                                    fullAmapEnabled = enabled
-                                                    if (!enabled) projection?.setFullAmapPending(false)
-                                                    navigationPreferences.edit().putBoolean("full_amap", enabled).apply()
-                                                })
-                                            })
-                                            if ((fullAmapEnabled || state.model == InstrumentModel.CFMOTO_800MTX) &&
-                                                state.model != InstrumentModel.BROWSER) {
-                                                Rule()
-                                                var resolutionExpanded by remember { mutableStateOf(false) }
-                                                Box {
-                                                    val currentCanvas = service?.resolvedCanvasFor(state.resolutionMode, state.model)
-                                                        ?: (state.resolvedCanvasWidth to state.resolvedCanvasHeight)
-                                                    val resValue = when (state.resolutionMode) {
-                                                        CarLifeResolutionMode.PHONE_PROPORTIONAL,
-                                                        CarLifeResolutionMode.INSTRUMENT_SMOOTH,
-                                                        CarLifeResolutionMode.INSTRUMENT_PROPORTIONAL ->
-                                                            "${state.resolutionMode.title}（${currentCanvas.first}×${currentCanvas.second}）"
-                                                        else -> state.resolutionMode.title
-                                                    }
-                                                    Setting(Icons.Outlined.Build, Blue, "画布分辨率", resValue,
-                                                        enabled = idle, selector = true) { resolutionExpanded = true }
-                                                    DropdownMenu(resolutionExpanded, { resolutionExpanded = false }) {
-                                                        CarLifeResolutionMode.entries.filter { it.availableFor(state.model) }.forEach { mode ->
-                                                            val size = service?.resolvedCanvasFor(mode, state.model)
-                                                            val label = when (mode) {
-                                                                CarLifeResolutionMode.PHONE_PROPORTIONAL,
-                                                                CarLifeResolutionMode.INSTRUMENT_SMOOTH,
-                                                                CarLifeResolutionMode.INSTRUMENT_PROPORTIONAL ->
-                                                                    if (size != null) "${mode.title} · ${size.first}×${size.second}（${mode.note}）"
-                                                                    else "${mode.title}（${mode.note}）"
-                                                                else -> "${mode.title}（${mode.note}）"
-                                                            }
-                                                            DropdownMenuItem(text = { Text(label) }, onClick = {
-                                                                service?.selectResolutionMode(mode)
-                                                                resolutionExpanded = false
-                                                            })
-                                                        }
-                                                    }
-                                                }
-                                            }
+                                        if (Build.VERSION.SDK_INT >= 29 && (fullAmapEnabled || state.model == InstrumentModel.CFMOTO_800MTX) &&
+                                            state.model != InstrumentModel.BROWSER) {
                                             Rule()
-                                            if (usesStartupManager) {
-                                                Setting(Icons.Outlined.CheckCircle, Blue, "后台与锁屏投屏", "设置说明") {
-                                                    showBackgroundHelp = true
+                                            var resolutionExpanded by remember { mutableStateOf(false) }
+                                            Box {
+                                                val currentCanvas = service?.resolvedCanvasFor(state.resolutionMode, state.model)
+                                                    ?: (state.resolvedCanvasWidth to state.resolvedCanvasHeight)
+                                                val resValue = when (state.resolutionMode) {
+                                                    CarLifeResolutionMode.PHONE_PROPORTIONAL,
+                                                    CarLifeResolutionMode.INSTRUMENT_SMOOTH,
+                                                    CarLifeResolutionMode.INSTRUMENT_PROPORTIONAL ->
+                                                        "${state.resolutionMode.title}（${currentCanvas.first}×${currentCanvas.second}）"
+                                                    else -> state.resolutionMode.title
                                                 }
-                                            } else {
-                                                Setting(Icons.Outlined.CheckCircle, if (unrestricted) Green else Orange, "锁屏继续投屏",
-                                                    if (unrestricted) "已允许" else "去设置", external = !unrestricted) { openAppDetails() }
+                                                Setting(Icons.Outlined.Build, Blue, "画布分辨率", resValue,
+                                                    enabled = idle, selector = true) { resolutionExpanded = true }
+                                                DropdownMenu(resolutionExpanded, { resolutionExpanded = false }) {
+                                                    CarLifeResolutionMode.entries.filter { it.availableFor(state.model) }.forEach { mode ->
+                                                        val size = service?.resolvedCanvasFor(mode, state.model)
+                                                        val label = when (mode) {
+                                                            CarLifeResolutionMode.PHONE_PROPORTIONAL,
+                                                            CarLifeResolutionMode.INSTRUMENT_SMOOTH,
+                                                            CarLifeResolutionMode.INSTRUMENT_PROPORTIONAL ->
+                                                                if (size != null) "${mode.title} · ${size.first}×${size.second}（${mode.note}）"
+                                                                else "${mode.title}（${mode.note}）"
+                                                            else -> "${mode.title}（${mode.note}）"
+                                                        }
+                                                        DropdownMenuItem(text = { Text(label) }, onClick = {
+                                                            service?.selectResolutionMode(mode)
+                                                            resolutionExpanded = false
+                                                        })
+                                                    }
+                                                }
                                             }
                                         }
                                     }
-                                    if (service != null && state.model.isInstrument) {
-                                        HandlebarOptions(service, state)
-                                    }
-                                    Group("电池") {
-                                        Setting(Icons.Outlined.CheckCircle, Green, "电池与 BMS") { page = Page.BATTERY }
-                                    }
-                                    Group("帮助") {
-                                        Setting(Icons.AutoMirrored.Outlined.List, Orange, "使用说明") {
-                                            result = UpdateResult("使用说明", state.model.usage)
+                                    if (service != null && state.model == InstrumentModel.BROWSER) {
+                                        Group("浏览器投屏") {
+                                            BrowserResolutionRow(service, state, selectedHost)
+                                            Rule()
+                                            Setting(Icons.Outlined.CheckCircle, Blue, "下次请求",
+                                                state.browserPlan(selectedHost).dimensions)
+                                            if (state.pictureReady) {
+                                                Rule()
+                                                Setting(Icons.Outlined.CheckCircle, Green, "当前画面", (state.width to state.height).dimensions)
+                                            }
                                         }
-                                        Rule()
-                                        Setting(Icons.Outlined.Settings, Blue, "Wi-Fi 与网络") {
-                                            open("", android.provider.Settings.ACTION_WIFI_SETTINGS)
-                                        }
-                                    }
-                                    Group("支持") {
-                                        Setting(Icons.Outlined.FavoriteBorder, Red, "关注作者", "抖音", external = true) { open("https://v.douyin.com/x64M2NbYj0A/") }
-                                        Rule()
-                                        Setting(ImageVector.vectorResource(R.drawable.ic_support_coffee), Orange, "请我喝杯咖啡", "支付宝") {
-                                            supportRoot = Page.COFFEE
-                                            coffeeFromSettings = true
-                                            page = Page.COFFEE
-                                        }
-                                        Rule()
-                                        Setting(Icons.Outlined.Build, Indigo, "诊断与实验") { page = Page.DIAGNOSTICS }
-                                        Rule()
-                                        Setting(Icons.Outlined.Share, Indigo, "反馈与建议", "车型实测问卷", external = true) {
-                                            open("https://v.wjx.cn/vm/e5IX6eZ.aspx")
-                                        }
-                                        Rule()
-                                        Setting(Icons.Outlined.Info, Blue, "关于", BuildConfig.VERSION_NAME) { page = Page.ABOUT }
                                     }
                                 }
+                                Page.KEYS -> if (service != null && state.model.isInstrument) HandlebarOptions(service, state)
                                 Page.ABOUT -> {
                                     Group {
                                         Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 28.dp),
@@ -1203,7 +1151,12 @@ class MainActivity : ComponentActivity() {
                                     releaseDetails = AndroidReleaseDetails(release)
                                 }
                                 Page.DIAGNOSTICS -> {
-                                    Group("CarLife") {
+                                    Group("反馈与建议") {
+                                        Setting(Icons.Outlined.Share, Indigo, "车型实测问卷", external = true) {
+                                            open("https://v.wjx.cn/vm/e5IX6eZ.aspx")
+                                        }
+                                    }
+                                    Group("诊断与实验") {
                                         Setting(Icons.AutoMirrored.Outlined.ArrowForward, Blue, "仅连接 CarLife", enabled = !state.carLifeRunning && service != null) {
                                             if (service != null && requireCarLifeHost(service) != null) service.startCarLife()
                                         }
@@ -1241,6 +1194,24 @@ class MainActivity : ComponentActivity() {
                 dismissButton = { TextButton(onClick = { showBackgroundHelp = false }) { Text("关闭") } },
             )
         }
+        if (showJoviBluetooth && service != null && !state.carLifeRunning) {
+            AlertDialog(
+                onDismissRequest = { showJoviBluetooth = false },
+                title = { Text("先连接蓝牙设备") },
+                text = { Text("未检测到蓝牙音频设备。请连接车机、耳机或音箱，再回到这里继续启动，在 Jovi InCar 点「开始连接」。已连接的用户可直接继续。") },
+                confirmButton = {
+                    TextButton(onClick = { open("", android.provider.Settings.ACTION_BLUETOOTH_SETTINGS) }) {
+                        Text("打开蓝牙设置")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = {
+                        showJoviBluetooth = false
+                        startLocalCarLife(service, checkBluetooth = false, preview = previewBeforeJovi)
+                    }) { Text("继续启动") }
+                },
+            )
+        }
         if (showHostSetup) {
             val hasHonor = LocalCarLifeHost.HONOR in installedHosts
             AlertDialog(
@@ -1248,13 +1219,23 @@ class MainActivity : ComponentActivity() {
                 title = { Text(if (hasHonor) "请选择车联组件" else "需要安装百度 CarLife+") },
                 text = {
                     Text(when {
-                        hasHonor -> "已检测到荣耀车联，请在设置的「本机车联组件」中手动选择「荣耀车联（实验）」。也可以安装百度 CarLife+。"
+                        hasHonor && needsHonorSetup -> "首次使用请在荣耀车联中安装 CarLife+ 增强版，再返回启动。部分版本需中国大陆 SIM 卡。也可选择独立百度 CarLife+。"
+                        hasHonor && state.waitForInstrumentSelection() ->
+                            "会记住荣耀车联。请先在首页核对仪表，再点投屏。若系统要求确认，请选择「无线 WLAN 连接」。"
+                        hasHonor -> "选择后会记住荣耀车联。请在系统页选「无线 WLAN 连接」，连上蓝牙，按提示点「开始连接」。"
                         honorAdapterNeedsHost -> "荣耀内置转换盒不能用于本机投屏。请在应用市场安装独立的百度 CarLife+，打开一次后返回重试。"
                         else -> "没有检测到可用的车联组件。请在应用市场搜索并安装百度 CarLife+，打开一次后返回重试。"
                     })
                 },
                 confirmButton = {
                     TextButton(onClick = {
+                        if (hasHonor && service != null) {
+                            showHostSetup = false
+                            preferredHost = LocalCarLifeHost.HONOR
+                            hostPreferences.edit().putString("carlife_host", LocalCarLifeHost.HONOR.name).apply()
+                            if (needsHonorSetup || !service.state.value.waitForInstrumentSelection()) startLocalCarLife(service)
+                            return@TextButton
+                        }
                         val market = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=com.baidu.carlife"))
                         runCatching { startActivity(market) }
                             .onSuccess { showHostSetup = false }
@@ -1262,9 +1243,26 @@ class MainActivity : ComponentActivity() {
                                 android.widget.Toast.makeText(this@MainActivity,
                                     "无法打开应用市场，请手动搜索百度 CarLife+", android.widget.Toast.LENGTH_LONG).show()
                             }
-                    }) { Text("打开应用市场") }
+                    }) { Text(if (hasHonor && service != null) "使用荣耀车联（实验）" else "打开应用市场") }
                 },
-                dismissButton = { TextButton(onClick = { showHostSetup = false }) { Text("关闭") } },
+                dismissButton = {
+                    if (hasHonor && service != null) TextButton(onClick = {
+                        open("market://details?id=com.baidu.carlife")
+                        showHostSetup = false
+                    }) { Text("安装百度 CarLife+") }
+                    else TextButton(onClick = { showHostSetup = false }) { Text("关闭") }
+                },
+            )
+        }
+        if (service != null) {
+            PreviewHost(previewHost, service)
+        }
+        if (inFullscreen && service != null && !floatingPreview) {
+            FullscreenOverlay(
+                service = service,
+                state = state,
+                onBack = ::back,
+                onPip = { openFloatingWindow(state) },
             )
         }
         result?.let { detail ->
@@ -1342,6 +1340,7 @@ class MainActivity : ComponentActivity() {
                 downloadingUpdate = null
             }
         }
+        }
     }
 
     private data class UpdateResult(
@@ -1383,12 +1382,22 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
+    private fun BluetoothMediaHelp(state: ProjectionState) {
+        if (!state.carLifeRunning || state.diagnostics.bluetoothMedia != BluetoothMedia.LOST) return
+        Text("蓝牙媒体已断开，声音可能从手机播放。请在蓝牙设备详情中重新开启「媒体音频」。",
+            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        TextButton(onClick = { open("", android.provider.Settings.ACTION_BLUETOOTH_SETTINGS) }) {
+            Text("打开蓝牙设置")
+        }
+    }
+
+    @Composable
     private fun SoundSettings(service: ProjectionService, state: ProjectionState) {
         val browserOutput = state.model == InstrumentModel.BROWSER
         val wifi = browserOutput && state.browserSound
         Group {
-            Setting(Icons.Outlined.PlayArrow, Orange, "由手机输出",
-                subtitle = "使用系统当前的声音设备，可通过车机蓝牙播放。",
+            Setting(Icons.Outlined.PlayArrow, Orange, "手机或蓝牙",
+                subtitle = "使用手机扬声器或已连接的音频设备。蓝牙无声时，请检查系统蓝牙设置中的「媒体音频」。",
                 enabled = !state.carLifeRunning, chevron = false,
                 trailing = { OutputSelectionMark(!wifi) }) { service.selectSound(false) }
             if (browserOutput) {
@@ -1399,6 +1408,11 @@ class MainActivity : ComponentActivity() {
                     trailing = { OutputSelectionMark(wifi) }) { service.selectSound(true) }
             }
         }
+        if (state.carLifeRunning) {
+            Text("媒体 · ${state.diagnostics.media}\n导航 · ${state.diagnostics.navigation}",
+                modifier = Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.bodySmall)
+        }
+        BluetoothMediaHelp(state)
         if (browserOutput) Text(
             if (state.carLifeRunning) "停止 CarLife 后可切换声音输出。"
             else "更改在下次启动 CarLife 时生效。导航提示继续由手机输出。",
@@ -1417,111 +1431,266 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Home(
         service: ProjectionService, state: ProjectionState, showOutput: () -> Unit, showPairing: () -> Unit, fullScreen: () -> Unit, showLiveSurface: Boolean,
+        previewHost: PreviewHostState, scrollState: ScrollState, openDiagnostics: () -> Unit,
     ) {
         val colors = MaterialTheme.colorScheme
-        Group {
-            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Icon(ImageVector.vectorResource(R.drawable.ic_output_screen), null, tint = colors.primary,
-                        modifier = Modifier.size(32.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("本机 CarLife", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                        Text("版本 ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant)
+        val running = state.carLifeRunning
+        val ready = running && state.pictureReady
+        val host = if (running) state.diagnostics.host else selectedHost
+        val install = host == LocalCarLifeHost.HONOR && needsHonorSetup
+        var details by rememberSaveable(state.model, running) { mutableStateOf(false) }
+        var resolution by rememberSaveable(state.model, running) { mutableStateOf(false) }
+        val showSummary = running || state.outputRunning
+        if (details && showSummary) ConnectionDetails(state, dismiss = { details = false },
+            diagnostics = { details = false; openDiagnostics() },
+            openHost = if (host == LocalCarLifeHost.HONOR || host == LocalCarLifeHost.VIVO_JOVI) {
+                { details = false; host.launch(this@MainActivity, service::record) }
+            } else null,
+            backgroundHelp = {
+                details = false
+                if (usesStartupManager) showBackgroundHelp = true else openAppDetails()
+            })
+        if (resolution && ready && !state.model.isInstrument) {
+            BrowserResolutionDialog(service, state, host) { resolution = false }
+        }
+        LaunchedEffect(running, ready) {
+            if (running) scrollState.scrollTo(0)
+        }
+        val config = androidx.compose.ui.platform.LocalConfiguration.current
+        val wide = config.screenWidthDp >= 600 && config.screenWidthDp > config.screenHeightDp
+        val split = wide && ready
+        if (!split && showSummary) ConnectionSummary(state) { details = true }
+        if (!showSummary) Group {
+            ModelSelector(service, state, home = true)
+            Rule()
+            HostSelector(state)
+            if (state.model == InstrumentModel.BROWSER) {
+                Rule()
+                BrowserResolutionRow(service, state, selectedHost)
+            }
+        }
+        val interrupted = !running && state.diagnostics.failure != null &&
+            state.source != "CarLife 已停止" && state.source != "CarLife 未连接" && !state.pendingCarLifeStart
+        if (state.honorStalled && ready && host == LocalCarLifeHost.HONOR) Group {
+            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("荣耀车联仍停在启动页。请确认蓝牙已连接，重启后在系统页选择「无线 WLAN 连接」。")
+                Button(onClick = {
+                    service.stopCarLife()
+                    startLocalCarLife(service)
+                }) { Text("重新启动荣耀车联") }
+            }
+        }
+        if (!ready && !state.testPattern) Group {
+            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (!running && !state.pendingCarLifeStart && host != null && !install &&
+                    (state.model.quickPeer || state.model.quickAp)) {
+                    HomeInstrument(service, state, hasWifiPermission(),
+                        checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED,
+                        scan = ::requestNearby, showAll = { findingDevices = true }, choosingPeer = { choosingPeer = it },
+                        allowAp = { instrumentHotspotPermission.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)) },
+                        wifi = { open("", android.provider.Settings.ACTION_WIFI_SETTINGS) },
+                        location = { open("", android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS) },
+                        start = { startLocalCarLife(service) }, preview = { startLocalCarLife(service, preview = true) },
+                        settings = showOutput, pairing = showPairing)
+                } else {
+                    val title = when {
+                        state.pendingCarLifeStart && !running -> "正在连接仪表"
+                        state.honorRetrying -> "荣耀车联正在重新连接"
+                        running && host == LocalCarLifeHost.HONOR -> "等待荣耀车联确认"
+                        running && host == LocalCarLifeHost.VIVO_JOVI -> "等待 Jovi InCar 确认"
+                        running -> "正在启动 CarLife"
+                        install -> "安装 CarLife+ 增强版"
+                        host == null && LocalCarLifeHost.HONOR in installedHosts -> "选择车联组件"
+                        host == null -> "需要百度 CarLife+"
+                        interrupted -> "CarLife 连接中断"
+                        else -> "启动投屏"
                     }
-                }
-                Text(when {
-                    !state.model.isInstrument -> "可先启动本机预览。接收设备连接本机热点或同一 Wi-Fi 后，打开下方地址。"
-                    state.model.p2pOnly -> "本机可独立预览。投到仪表需连接 P2P，无需加入普通 Wi-Fi。"
-                    else -> "可先启动并在手机预览。仪表投屏还需连接车辆，当前方式为 " + state.model.connectionMethod + "。"
-                },
-                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-                Surface(color = colors.primaryContainer, contentColor = colors.onPrimaryContainer,
-                    shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
-                    Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(8.dp).background(colors.primary, CircleShape))
-                        Text(
-                            when {
-                                state.carLifeRunning -> state.source
-                                selectedHost != null -> selectedHost?.title.orEmpty()
-                                LocalCarLifeHost.HONOR in installedHosts -> "请在设置中选择荣耀车联（实验）"
-                                honorAdapterNeedsHost -> "荣耀内置转换盒不支持同机连接"
-                                else -> "请先安装百度 CarLife+"
-                            },
-                            style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                }
-                if (!state.carLifeRunning && selectedHost == null && honorAdapterNeedsHost) {
-                    Text(
-                        if (LocalCarLifeHost.HONOR in installedHosts) "可手动选择荣耀车联，也可安装独立百度 CarLife+。"
-                        else "请在荣耀应用市场安装独立百度 CarLife+（包名 com.baidu.carlife），再返回重试。",
-                        color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                ModelSelector(service, state)
-                Button(
-                    onClick = {
-                        if (state.carLifeRunning) service.stopCarLife()
-                        else startLocalCarLife(service)
-                    },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                    shape = RoundedCornerShape(15.dp),
-                ) {
-                    Icon(if (state.carLifeRunning) ImageVector.vectorResource(R.drawable.ic_stop_screen)
-                        else Icons.Outlined.PlayArrow, null)
-                    Spacer(Modifier.width(8.dp))
+                    Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     Text(when {
-                        state.carLifeRunning -> "停止 CarLife"
-                        selectedHost != null -> "启动本机 CarLife"
-                        LocalCarLifeHost.HONOR in installedHosts -> "查看车联组件设置说明"
-                        else -> "安装百度 CarLife+"
-                    }, textAlign = TextAlign.Center)
-                }
-                if (fullAmapEnabled && state.carLifeRunning) {
-                    // The car host may bring its own desktop back; this returns to the phone map without ending guidance.
-                    FilledTonalButton(
-                        onClick = {
-                            service.setFullAmapPending(false)
-                            lifecycleScope.launch { openFullAmap(service, state.width, state.height, resumeExisting = true) }
-                        },
-                        enabled = state.pictureReady,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                        shape = RoundedCornerShape(15.dp),
-                    ) { Text("在车机画面打开高德完整地图") }
-                    amapFeedback?.let { message ->
-                        Text(message, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                    }
-                    if (selectedHost == LocalCarLifeHost.XIAOMI) {
-                        Text("若导航无语音或没有退出键，请在 CarWith 中将其他地图排在高德前面。无法打开时，先在手机上启动一次高德再试。",
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    if (!usesStartupManager && !unrestricted) {
-                        TextButton(onClick = ::openAppDetails, modifier = Modifier.fillMaxWidth()) {
-                            Text("锁屏会断流 · 把省电策略设为「无限制」", color = Orange)
+                        state.pendingCarLifeStart && !running -> state.connection
+                        running && host != LocalCarLifeHost.HONOR && host != LocalCarLifeHost.VIVO_JOVI -> state.source
+                        !running && install -> "插入中国大陆 SIM 卡后，可在荣耀车联一键安装。安装完成后返回这里启动。"
+                        host == null && honorAdapterNeedsHost -> "荣耀内置转换盒不能单独启动，请在应用市场安装独立百度 CarLife+。"
+                        host == null && LocalCarLifeHost.HONOR in installedHosts -> "可以使用荣耀车联，也可以安装独立百度 CarLife+。"
+                        host == null -> "请先从应用市场安装百度 CarLife+，完成授权后返回。"
+                        interrupted -> state.source
+                        state.honorRetrying -> "刚才画面停在启动页。仪表仍已连接，请打开荣耀车联，选择「无线 WLAN 连接」并点「开始连接」。"
+                        host == LocalCarLifeHost.HONOR -> "连接蓝牙后，选择「无线 WLAN 连接」，按提示确认并点「开始连接」。"
+                        host == LocalCarLifeHost.VIVO_JOVI -> "先连接蓝牙，再在 Jovi InCar 点「开始连接」。"
+                        !state.model.isInstrument -> "启动后可在手机预览，也可通过浏览器投屏。"
+                        state.model.p2pOnly -> "可先在手机预览。投到仪表时需通过 P2P 直连。"
+                        else -> "可先在手机预览。仪表连接方式为" + state.model.connectionMethod + "。"
+                    }, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                    if (running && (host == LocalCarLifeHost.HONOR || host == LocalCarLifeHost.VIVO_JOVI)) {
+                        Button(onClick = { host.launch(this@MainActivity, service::record) },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp), shape = RoundedCornerShape(14.dp)) {
+                            Text(if (host == LocalCarLifeHost.HONOR) "打开荣耀车联" else "打开 Jovi InCar")
+                        }
+                    } else if (!running && !state.pendingCarLifeStart) {
+                        Button(onClick = { startLocalCarLife(service) }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                            shape = RoundedCornerShape(14.dp)) {
+                            Icon(Icons.Outlined.PlayArrow, null)
+                            Spacer(Modifier.width(6.dp))
+                            Text(when {
+                                install -> "安装 CarLife+ 增强版"
+                                interrupted && host != null -> "重新启动 CarLife"
+                                host != null -> "启动本机 CarLife"
+                                LocalCarLifeHost.HONOR in installedHosts -> "选择车联组件"
+                                else -> "安装百度 CarLife+"
+                            }, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
-                if (usesStartupManager && state.carLifeRunning) {
-                    TextButton(onClick = { showBackgroundHelp = true }, modifier = Modifier.fillMaxWidth()) {
-                        Text("后台或锁屏后画面卡住？查看设置")
+                if (interrupted) TextButton(onClick = openDiagnostics) { Text("查看连接日志") }
+                if (!state.carLifeRunning && selectedHost == LocalCarLifeHost.HONOR && needsHonorSetup) {
+                    Row {
+                        TextButton(onClick = {
+                            launchLocalCarLife(service, LocalCarLifeHost.HONOR, checkSetup = false)
+                        }) { Text("已安装，尝试启动") }
+                        TextButton(onClick = { open("market://details?id=com.baidu.carlife") }) {
+                            Text("安装独立版")
+                        }
                     }
                 }
             }
         }
-        if (state.model == InstrumentModel.BROWSER) {
-            val address = state.browserUrl ?: remember(state.browserUrl, state.carLifeRunning, resumed) {
-                service.browserAddress()?.let { "http://${it.hostAddress}:9888/" }
+        if (!running && !state.model.isInstrument) {
+            val address by androidx.compose.runtime.produceState<String?>(null, service, resumed) {
+                while (resumed) {
+                    value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        service.browserAddress()?.hostAddress
+                    }
+                    delay(5_000)
+                }
             }
             Group {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(ImageVector.vectorResource(R.drawable.ic_lan_browser), null, tint = colors.primary)
+                        Text("在其他设备上查看", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    }
+                    Text(if (address == null) "让两台设备加入同一 Wi-Fi，或让接收设备连接手机热点。"
+                        else "请在同一网络的浏览器里打开下方地址。", style = MaterialTheme.typography.bodyMedium,
+                        color = colors.onSurfaceVariant)
+                    if (address != null) {
+                        Text("http://$address:9888", style = MaterialTheme.typography.titleMedium,
+                            color = colors.primary, fontWeight = FontWeight.Medium)
+                        Text("启动后可访问，以投屏时显示的地址为准", style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant)
+                    } else TextButton(onClick = { open("", android.provider.Settings.ACTION_WIFI_SETTINGS) }) { Text("打开 Wi-Fi 设置") }
+                }
+            }
+        }
+        if (!ready && (running || state.pendingCarLifeStart)) {
+            TextButton(onClick = { service.stopCarLife() }, modifier = Modifier.fillMaxWidth()) { Text("取消启动") }
+        }
+        if (split) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Column(Modifier.weight(1.15f)) {
+                    if (showLiveSurface) HomePreview(state, fullScreen, previewHost, scrollState, wide = true) { resolution = true }
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ConnectionSummary(state) { details = true }
+                    HomeOutput(service, state, showOutput, showPairing)
+                    StopProjection(service)
+                }
+            }
+        } else {
+            if (ready && showLiveSurface) HomePreview(state, fullScreen, previewHost, scrollState, wide = false) { resolution = true }
+            if (showSummary || !(state.model.quickPeer || state.model.quickAp))
+                HomeOutput(service, state, showOutput, showPairing)
+            if (ready) StopProjection(service)
+        }
+        if (ready) {
+            BluetoothMediaHelp(state)
+            if (fullAmapEnabled && state.carLifeRunning) {
+                // The car host may bring its own desktop back; this returns to the phone map without ending guidance.
+                FilledTonalButton(
+                    onClick = {
+                        service.setFullAmapPending(false)
+                        lifecycleScope.launch { openFullAmap(service, state.width, state.height, resumeExisting = true) }
+                    },
+                    enabled = state.pictureReady,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(15.dp),
+                ) { Text("在车机画面打开高德完整地图") }
+                amapFeedback?.let { message ->
+                    Text(message, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                }
+                if (selectedHost == LocalCarLifeHost.XIAOMI) {
+                    Text("若导航无语音或没有退出键，请在 CarWith 中将其他地图排在高德前面。无法打开时，先在手机上启动一次高德再试。",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (!usesStartupManager && !unrestricted) {
+                    TextButton(onClick = ::openAppDetails, modifier = Modifier.fillMaxWidth()) {
+                        Text("锁屏会断流 · 把省电策略设为「无限制」", color = Orange)
+                    }
+                }
+            }
+        }
+        if (ready && wide && !state.model.isInstrument) {
+            Group { BrowserResolutionRow(service, state, host) }
+        }
+    }
+
+    @Composable
+    private fun HomePreview(
+        state: ProjectionState, fullScreen: () -> Unit, previewHost: PreviewHostState, scrollState: ScrollState, wide: Boolean, selectSize: () -> Unit,
+    ) {
+        val colors = MaterialTheme.colorScheme
+        Group {
+            val aspect = state.width.toFloat() / state.height.coerceAtLeast(1)
+            val maxPreviewHeight = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp -
+                if (wide) 194 else 245).coerceAtLeast(124).dp
+            Column(Modifier.padding(if (wide) 10.dp else 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (!wide) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("本机预览", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    val size = (state.width to state.height).dimensions
+                    if (!state.model.isInstrument) {
+                        Row(Modifier.clip(CircleShape).background(colors.primaryContainer).clickable(onClick = selectSize)
+                            .padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(size, style = MaterialTheme.typography.labelLarge, color = colors.onPrimaryContainer)
+                            Icon(Icons.Outlined.KeyboardArrowDown, "切换分辨率", Modifier.size(18.dp), tint = colors.onPrimaryContainer)
+                        }
+                    } else Text(size, color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
+                }
+                Box(Modifier.align(Alignment.CenterHorizontally).widthIn(max = maxPreviewHeight * aspect).fillMaxWidth().aspectRatio(aspect)
+                    .clip(RoundedCornerShape(14.dp)).background(UiColor(0xFF080F24))) {
+                    PreviewSlotBox(
+                        host = previewHost,
+                        kind = PreviewSlotKind.Home,
+                        active = true,
+                        radius = 14.dp,
+                        border = null,
+                        modifier = Modifier.fillMaxSize(),
+                        scrollState = scrollState,
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FilledTonalButton(onClick = fullScreen, modifier = Modifier.weight(1f).heightIn(min = 48.dp), shape = RoundedCornerShape(13.dp)) { Text("全屏显示") }
+                    if (packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+                        FilledTonalButton(onClick = { openFloatingWindow(state) }, modifier = Modifier.weight(1f).heightIn(min = 48.dp), shape = RoundedCornerShape(13.dp)) { Text("悬浮窗") }
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun HomeOutput(
+        service: ProjectionService, state: ProjectionState, showOutput: () -> Unit, showPairing: () -> Unit,
+    ) {
+        val colors = MaterialTheme.colorScheme
+        if (state.model == InstrumentModel.BROWSER && state.carLifeRunning) {
+            val address = state.browserUrl
+            Group {
+                Column(Modifier.padding(horizontal = 15.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Icon(ImageVector.vectorResource(R.drawable.ic_lan_browser), null, tint = Green)
-                        Text("局域网浏览器访问", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text("浏览器访问", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     }
-                    Text("兼容模式（HTTP）", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                    if (address != null) {
+                        if (address != null) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Box(Modifier.weight(1f)) {
                                 androidx.compose.foundation.text.selection.SelectionContainer {
@@ -1529,7 +1698,7 @@ class MainActivity : ComponentActivity() {
                                         style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                                 }
                             }
-                            FilledTonalButton(onClick = {
+                            TextButton(onClick = {
                                 getSystemService(android.content.ClipboardManager::class.java)
                                     .setPrimaryClip(android.content.ClipData.newPlainText("局域网浏览器地址", address))
                             }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp)) {
@@ -1539,8 +1708,17 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
-                    Text(if (address == null) "可开启手机热点，或加入 Wi-Fi" else if (state.browserUrl == null) "启动 CarLife 后可访问" else "接收设备请连接本机热点或同一 Wi-Fi",
+                    Text(if (address == null) "请连接 Wi-Fi 或开启手机热点" else "请在同一网络的设备上打开",
                         style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    if (state.browserFallback) Text("上次请求未出画，已回到自动模式。", color = colors.onSurfaceVariant)
+                    if (state.nextBrowserCanvas != null || state.adjustedBrowserRequest != null) browserCanvasLabel(state)?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    }
+                    if (state.canApplyBrowserCanvas()) {
+                        FilledTonalButton(onClick = {
+                            state.nextBrowserCanvas?.let { service.applyBrowserCanvas(it) }
+                        }) { Text("应用新尺寸并重连") }
+                    }
                     if (state.carLifeRunning && state.browserUrl == null && state.output.contains("启动失败")) {
                         Text(state.output, style = MaterialTheme.typography.bodySmall, color = colors.error)
                     }
@@ -1549,9 +1727,14 @@ class MainActivity : ComponentActivity() {
         }
         if (state.model.isInstrument) Group {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(state.vehicleLabel.ifBlank { (state.imported?.name ?: state.model.title) },
+                Text(state.vehicleLabel.ifBlank { "仪表连接" },
                     style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 InstrumentStatus(service, state, showPairing, onHome = true)
+                if (state.connected && state.pictureReady && !state.outputRunning && !state.connecting) {
+                    Button(onClick = { service.resumeOutput(hasWifiPermission()) }, modifier = Modifier.fillMaxWidth()) {
+                        Text("投到仪表")
+                    }
+                }
                 FilledTonalButton(onClick = showOutput, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                     Text(when {
                         state.connected -> "连接设置与测试"
@@ -1561,21 +1744,18 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        if (state.carLifeRunning && showLiveSurface) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(Modifier.fillMaxWidth().aspectRatio(state.width.toFloat() / state.height)
-                    .clip(RoundedCornerShape(14.dp)).background(UiColor(0xFF080F24))) {
-                    AndroidView(modifier = Modifier.fillMaxSize(), factory = { previewView(it, service) })
-                    val card by service.batteryCard.frame.collectAsState()
-                    BatteryOverlay(card, Modifier.fillMaxSize())
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(onClick = fullScreen, modifier = Modifier.weight(1f)) { Text("全屏显示") }
-                    if (packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
-                        FilledTonalButton(onClick = { openFloatingWindow(state) }, modifier = Modifier.weight(1f)) { Text("悬浮窗") }
-                    }
-                }
-            }
+    }
+
+    @Composable
+    private fun StopProjection(service: ProjectionService) {
+        val colors = MaterialTheme.colorScheme
+        androidx.compose.material3.OutlinedButton(onClick = { service.stopCarLife() },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp), shape = RoundedCornerShape(14.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, colors.error.copy(alpha = 0.28f)),
+            colors = ButtonDefaults.outlinedButtonColors(containerColor = colors.surface, contentColor = colors.error)) {
+            Icon(ImageVector.vectorResource(R.drawable.ic_stop_screen), null)
+            Spacer(Modifier.width(8.dp))
+            Text("停止 CarLife", fontWeight = FontWeight.SemiBold)
         }
     }
 
@@ -1596,6 +1776,7 @@ class MainActivity : ComponentActivity() {
         }
         val reply = state.dashboardReply(now)
         val prompt = when {
+            state.outputFailure != null -> state.outputFailure
             state.connecting -> state.connection
             !state.connected && state.existingPeer != null -> "发现已有 P2P 连接，请在连接设置中选择仪表"
             !state.connected && state.hotspot != null -> "检测到 Wi-Fi，请在连接设置中确认仪表热点"
@@ -1644,91 +1825,92 @@ class MainActivity : ComponentActivity() {
                     Text(if (state.canChangeModel) "前往车辆配对" else "停止投屏并前往车辆配对")
                 }
             } else {
-                TextButton(onClick = { expanded = true }) { Text("没有画面？查看九号车辆配对方法") }
-            }
-        }
-    }
-
-    @Composable
-    private fun ModelSelector(service: ProjectionService, state: ProjectionState) {
-        var expanded by remember { mutableStateOf(false) }
-        var brand by remember { mutableStateOf<String?>(null) }
-        var managing by remember { mutableStateOf(false) }
-        if (managing) VehicleProfileDialog(service) { managing = false }
-        val enabled = state.canChangeModel
-        fun dismiss() {
-            expanded = false
-            brand = null
-        }
-        Box {
-            Setting(Icons.Outlined.Share, Indigo, "当前输出", (state.imported?.name ?: state.model.title), enabled = enabled, selector = true,
-                subtitle = when {
-                    state.testPattern -> "停止动态测试图后可切换"
-                    !enabled -> "停止 CarLife 后可切换"
-                    state.connected || state.connecting -> "换档会结束当前仪表连接"
-                    else -> null
-                }) {
-                expanded = true
-            }
-            DropdownMenu(expanded && enabled, ::dismiss, modifier = Modifier.widthIn(min = 216.dp)) {
-                val choose: (InstrumentModel) -> Unit = { model ->
-                    service.selectModel(model)
-                    dismiss()
-                }
-                OutputPresetItem(InstrumentModel.BROWSER, state.model, choose)
-                HorizontalDivider()
-                DropdownMenuItem(text = { Text("导入与管理车型预设") }, onClick = {
-                    dismiss()
-                    managing = true
-                })
-                if (expanded) remember(expanded, state.imported) { service.profiles() }.forEach { item ->
-                    DropdownMenuItem(text = { Text(item.name) },
-                        leadingIcon = { OutputSelectionMark(state.imported?.id == item.id) },
-                        onClick = { service.selectModel(InstrumentModel.IMPORTED,item); dismiss() })
-                }
-                HorizontalDivider()
-                instrumentBrands.forEach { (name, models) ->
-                    val showModels = brand == name
-                    DropdownMenuItem(
-                        text = { Text(name, fontWeight = if (showModels) FontWeight.SemiBold else FontWeight.Normal) },
-                        onClick = { brand = if (showModels) null else name },
-                        leadingIcon = { OutputSelectionMark(state.model in models) },
-                        trailingIcon = {
-                            Icon(
-                                if (showModels) Icons.Outlined.KeyboardArrowDown else Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                                if (showModels) "收起" else "展开",
-                            )
-                        },
-                    )
-                    if (showModels) {
-                        models.forEach { model ->
-                            OutputPresetItem(model, state.model, choose, Modifier.padding(start = 18.dp))
-                        }
-                    }
+                TextButton(onClick = { expanded = true }) {
+                    Text(if (state.pictureReady) "仪表没显示？查看九号配对方法" else "查看九号车辆配对方法")
                 }
             }
         }
-    }
-
-    @Composable
-    private fun OutputPresetItem(
-        model: InstrumentModel,
-        selected: InstrumentModel,
-        choose: (InstrumentModel) -> Unit,
-        modifier: Modifier = Modifier,
-    ) {
-        DropdownMenuItem(
-            text = { Text(model.title) },
-            onClick = { choose(model) },
-            modifier = modifier,
-            leadingIcon = { OutputSelectionMark(model == selected) },
-        )
     }
 
     @Composable
     private fun OutputSelectionMark(selected: Boolean) {
         if (selected) Icon(Icons.Outlined.Check, "当前选中")
         else Spacer(Modifier.size(24.dp))
+    }
+
+    @Composable
+    private fun ModelSelector(service: ProjectionService, state: ProjectionState, home: Boolean = false) {
+        var expanded by rememberSaveable { mutableStateOf(false) }
+        if (home && welcome && state.canChangeModel && !state.pendingCarLifeStart && !state.connecting &&
+            !showHostSetup && !showJoviBluetooth && state.model == InstrumentModel.BROWSER) {
+            FirstTargetDialog { instruments ->
+                hostPreferences.edit().putBoolean("target_guide", true).apply()
+                welcome = false
+                expanded = instruments
+            }
+        }
+        var managing by remember { mutableStateOf(false) }
+        Setting(Icons.Outlined.Share, Indigo, "投屏目标", state.imported?.name ?: state.model.title,
+            enabled = state.canChangeModel, selector = true,
+            subtitle = if (state.testPattern) "停止测试后可切换" else null,
+        ) { expanded = true }
+        LaunchedEffect(state.canChangeModel) { if (!state.canChangeModel) expanded = false }
+        if (expanded || managing) DisposableEffect(Unit) {
+            choosingTarget = true
+            onDispose { choosingTarget = false }
+        }
+        if (expanded && state.canChangeModel) ProjectionTargetPicker(service, state, instrumentBrands,
+            scan = ::requestNearby, showAll = { findingDevices = true }, onManage = { service.stopDiscovery(); expanded = false; managing = true },
+            dismiss = { service.stopDiscovery(); expanded = false })
+        if (managing) VehicleProfileDialog(service) { managing = false }
+    }
+
+    @Composable
+    private fun HostSelector(state: ProjectionState) {
+        Box {
+            var hostsExpanded by remember { mutableStateOf(false) }
+            val hostLabel = if (preferredHost in installedHosts) selectedHost?.title
+                else selectedHost?.title ?: "自动选择"
+            Setting(Icons.Outlined.Build, Blue, "车联组件", hostLabel,
+                enabled = !state.carLifeRunning, selector = true) { hostsExpanded = true }
+            if (hostsExpanded) DisposableEffect(Unit) {
+                choosingHost = true
+                onDispose { choosingHost = false }
+            }
+            DropdownMenu(hostsExpanded, { hostsExpanded = false }) {
+                (listOf(null) + installedHosts).forEach { host ->
+                    DropdownMenuItem(text = { Text(host?.title ?: "自动") }, onClick = {
+                        preferredHost = host
+                        hostPreferences.edit().putString("carlife_host", host?.name).apply()
+                        hostsExpanded = false
+                    })
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun AutomaticStart(service: ProjectionService, state: ProjectionState) {
+        var automatic by remember(state.model) { mutableStateOf(service.automatic(state.model)) }
+        Setting(Icons.Outlined.PlayArrow, Blue, "仪表应答后启动 CarLife",
+            subtitle = if (selectedHost == LocalCarLifeHost.HONOR)
+                "仅在首页前台生效。荣耀车联可能仍需确认「无线 WLAN 连接」。手动停止后，可重新打开此开关。"
+            else if (state.model.quickPeer)
+                "仅在首页前台生效。自动连接已记住的仪表，应答后启动 CarLife。手动停止后，可重新打开此开关。"
+            else "仅在首页前台生效。手动停止后，可重新打开此开关。", trailing = {
+                Switch(automatic, { automatic = it; service.setAutomatic(it) })
+            })
+        if (automatic && state.model.supportsVehicleBle) {
+            val vehicle by service.vehicleBle.state.collectAsState()
+            val associated = service.pairedVehicleTarget()
+            if (vehicle.saved != null && associated != null) {
+                var wake by remember(vehicle.saved, associated) { mutableStateOf(service.wakeEnabled()) }
+                Setting(Icons.Outlined.PlayArrow, Blue, "自动唤醒九号车辆",
+                    subtitle = "仅在首页查找不到已关联仪表时，尝试一次蓝牙唤醒。", trailing = {
+                        Switch(wake, { wake = it; service.setWakeEnabled(it) })
+                    })
+            }
+        }
     }
 
     @Composable
@@ -1776,9 +1958,16 @@ class MainActivity : ComponentActivity() {
             if (state.model == InstrumentModel.BROWSER) {
                 Group("浏览器访问") {
                     Text("让接收设备连接本机热点，或让两台设备加入同一 Wi-Fi。启动 CarLife 后，用接收设备的浏览器打开首页显示的地址。", Modifier.padding(16.dp))
-                    state.browserScreens.forEach { size ->
+                    BrowserResolutionRow(service, state, selectedHost)
+                    state.browserViewport?.let { size ->
                         Rule()
-                        Setting(Icons.Outlined.CheckCircle, Blue, "接收页尺寸", size)
+                        Setting(Icons.Outlined.CheckCircle, Green, "最近上报窗口", size.dimensions)
+                    }
+                }
+                if (state.browserScreens.isNotEmpty()) Group("历史接收窗口") {
+                    state.browserScreens.distinct().forEachIndexed { index, size ->
+                        if (index > 0) Rule()
+                        Setting(Icons.Outlined.Info, Gray, "窗口尺寸", size)
                     }
                 }
             }
@@ -1786,7 +1975,7 @@ class MainActivity : ComponentActivity() {
         }
         var readingInstrumentQr by remember(state.model) { mutableStateOf(false) }
         LaunchedEffect(state.model, state.imported, resumed, state.connected, state.connecting) {
-            if (resumed && !state.connected && !state.connecting) service.inspectConnections()
+            if (resumed && !findingDevices && !state.connected && !state.connecting) service.inspectConnections()
         }
         if (readingInstrumentQr && (state.model.hasInstrumentQr || state.imported?.wifi?.qr == true)) InstrumentQrDialog { readingInstrumentQr = false }
         if (state.model.usesThinkerRide) ThinkerRideDashboard(service, state)
@@ -1819,19 +2008,21 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 if (state.model.supportsPeer) {
-                    Setting(Icons.Outlined.Search, Blue, "扫描 P2P 仪表", onClick = ::scan)
+                    Setting(Icons.Outlined.Search, Blue,
+                        if (state.existingPeer == null) "扫描 P2P 仪表" else "重新检查直连",
+                        onClick = { if (state.existingPeer == null) scan() else service.inspectConnections() })
                     val current = state.existingPeer
                     if (current != null) {
                         Rule()
                         Setting(Icons.Outlined.CheckCircle, Green, current.name(), "已连接",
-                            subtitle = if (!state.model.matchesP2p(current.name(), state.showAllP2pDevices)) "与当前车型不匹配" else null,
-                            enabled = state.model.matchesP2p(current.name(), state.showAllP2pDevices)) {
+                            subtitle = if (!state.model.matchesP2p(current.name(), false)) "与当前车型不匹配" else null,
+                            enabled = state.model.matchesP2p(current.name(), false)) {
                             service.reusePeer(current)
                         }
                     }
                     val available = state.peers.filter {
                         !it.deviceAddress.equals(current?.mac(), true) &&
-                            state.model.matchesP2p(it.deviceName, state.showAllP2pDevices)
+                            state.model.matchesP2p(it.deviceName, false)
                     }.distinctBy { it.deviceAddress }.sortedBy { it.deviceName.orEmpty() }
                     available.forEach { device ->
                         Rule()
@@ -1841,12 +2032,8 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     if (current == null && available.isEmpty() && state.connection !in listOf("", "仪表未连接")) {
-                        Hint(if (state.connection == "已完成搜索") "未找到匹配的仪表，可开启下方开关查看其他设备。" else state.connection)
+                        Hint(state.scanNotice ?: if (state.connection == "已完成搜索") "未找到匹配的仪表，可点「查看附近设备」核对名称。" else state.connection)
                     }
-                    Rule()
-                    Setting(Icons.Outlined.Settings, Gray, "显示全部 P2P 设备", trailing = {
-                        Switch(state.showAllP2pDevices, onCheckedChange = service::setShowAllP2pDevices)
-                    })
                     if (wifiPermissionDenied) {
                         Text("请在应用权限中允许附近 Wi-Fi 设备或精确位置，然后重新扫描。",
                             Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -1859,6 +2046,11 @@ class MainActivity : ComponentActivity() {
                 if (state.model.supportsAp && (state.imported == null || state.imported.rules != null)) {
                     Rule()
                     ApScan(service, state)
+                }
+                Rule()
+                Setting(Icons.Outlined.Search, Gray, "查看附近设备",
+                    subtitle = "查看直连设备和当前 Wi-Fi，可跳转系统切换热点。") {
+                    findingDevices = true
                 }
             }
             if (state.connected || state.connecting) {
@@ -1894,7 +2086,24 @@ class MainActivity : ComponentActivity() {
                     service.resumeOutput(hasWifiPermission())
                 }
             } else {
-                Setting(ImageVector.vectorResource(R.drawable.ic_test_grid), Orange, "动态测试图", subtitle = "无需启动 CarLife，检查仪表能否出画", enabled = state.connected) { service.startOutput(true) }
+                var confirmStreetBike by remember { mutableStateOf(false) }
+                if (confirmStreetBike && state.connected && state.model == InstrumentModel.ZXMOTO_820R) {
+                    AlertDialog(onDismissRequest = { confirmStreetBike = false },
+                        title = { Text("确认是 820R 街车") },
+                        text = { Text(state.model.setup) },
+                        confirmButton = { TextButton(onClick = {
+                            confirmStreetBike = false
+                            if (service.state.value.model == InstrumentModel.ZXMOTO_820R && service.state.value.connected)
+                                service.startOutput(true)
+                        }) { Text("是 820R 街车，发送测试图") } },
+                        dismissButton = { TextButton(onClick = { confirmStreetBike = false }) { Text("取消") } })
+                }
+                Setting(ImageVector.vectorResource(R.drawable.ic_test_grid), Orange, "动态测试图",
+                    subtitle = if (state.model == InstrumentModel.ZXMOTO_820R) state.model.setup else "无需启动 CarLife，检查仪表能否出画",
+                    enabled = state.connected) {
+                    if (state.model == InstrumentModel.ZXMOTO_820R) confirmStreetBike = true
+                    else service.startOutput(true)
+                }
             }
         }
         if (state.model == InstrumentModel.HONDA_NS125LA && state.outputRunning) Group {
@@ -1902,15 +2111,7 @@ class MainActivity : ComponentActivity() {
         }
         val profile = state.model.profile
         if (state.model.canProbe || profile?.easyConn() == true) Group("自动化与控制") {
-            if (state.model.canProbe) {
-                var automatic by remember(state.model) { mutableStateOf(service.automatic(state.model)) }
-                Setting(Icons.Outlined.PlayArrow, Blue, "仪表应答后启动 CarLife",
-                    subtitle = if (state.model == InstrumentModel.LIKEMOTO)
-                        "仅在首页前台生效：自动连接已记住的仪表，应答后启动 CarLife。手动停止后，可重新打开此开关。"
-                    else "仅在首页前台生效。手动停止后，可重新打开此开关。", trailing = {
-                        Switch(automatic, { automatic = it; service.setAutomatic(it) })
-                    })
-            }
+            if (state.model.canProbe) AutomaticStart(service, state)
             if (profile?.isZeeho() == true) {
                 Rule()
                 InputOption(service, state.model, "instrument_buttons", "车把方向与媒体键")
@@ -2010,10 +2211,10 @@ class MainActivity : ComponentActivity() {
             val fresh = runCatching { wifi.startScan() }.getOrDefault(false)
             if (fresh) delay(3500)
             val scans = runCatching { wifi.scanResults }.getOrDefault(emptyList())
-            names = scans.sortedByDescending { it.level }.mapNotNull {
+            names = nearbyHotspots(scans.sortedByDescending { it.level }.mapNotNull {
                 val name = it.SSID?.takeIf(String::isNotBlank) ?: return@mapNotNull null
                 PanelAp(name, it.BSSID.orEmpty())
-            }.distinct()
+            }, state.model)
             note = if (names.isEmpty()) "未发现热点，请检查系统定位和 Wi-Fi。"
                 else "请选择自己的仪表热点，长按可复制名称或 MAC 地址。"
         }
@@ -2037,11 +2238,15 @@ class MainActivity : ComponentActivity() {
             ) { Text("清除已记住的密码", color = MaterialTheme.colorScheme.error) }
             Rule()
         }
-        Setting(Icons.Outlined.Search, Blue, "扫描 AP 仪表") {
-            if (locationAllowed()) apRequest++
-            else instrumentHotspotPermission.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
-        }
         if (state.hotspot != null) HotspotChoice(service, state)
+        Setting(Icons.Outlined.Settings, Blue, "打开系统 Wi-Fi", external = true,
+            subtitle = "连接或切换仪表热点，返回后自动检查") {
+            open("", android.provider.Settings.ACTION_WIFI_SETTINGS)
+        }
+        Setting(Icons.Outlined.Search, Gray, "扫描 AP 仪表", subtitle = "可选 · 在应用内查看附近热点需要精确位置权限") {
+            if (locationAllowed()) apRequest++
+            else scanHotspotPermission.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
+        }
         if (note.isNotEmpty()) {
             Hint(note)
             val nearby = names.filterNot { it.ssid == state.hotspot?.ssid && it.bssid.equals(state.hotspot?.bssid,true) }
@@ -2065,7 +2270,6 @@ class MainActivity : ComponentActivity() {
                     else open("", android.provider.Settings.ACTION_WIFI_SETTINGS)
                 }
             }
-            TextButton({ open("", android.provider.Settings.ACTION_WIFI_SETTINGS) }) { Text("打开系统 Wi-Fi") }
             copyTarget?.let { ap ->
                 val mac = ap.bssid.trim().uppercase(java.util.Locale.US)
                 fun copyText(label: String, text: String) {
@@ -2318,11 +2522,11 @@ class MainActivity : ComponentActivity() {
             if (!state.connected && !state.connecting) {
                 Rule()
                 Setting(Icons.Outlined.Search, Blue, "扫描亿连仪表蓝牙", enabled = !scan.scanning) {
-                    scanEasyConnBle(state.showAllP2pDevices)
+                    scanEasyConnBle(state.showAllBleDevices)
                 }
                 Rule()
                 Setting(Icons.Outlined.Settings, Gray, "显示全部附近蓝牙设备", trailing = {
-                    Switch(state.showAllP2pDevices, onCheckedChange = service::setShowAllP2pDevices)
+                    Switch(state.showAllBleDevices, onCheckedChange = service::setShowAllBleDevices)
                 })
                 if (scan.scanning) {
                     Rule()
@@ -2439,6 +2643,370 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    @Composable
+    private fun FullscreenOverlay(
+        service: ProjectionService,
+        state: ProjectionState,
+        onBack: () -> Unit,
+        onPip: () -> Unit,
+    ) {
+        var fullscreenMenuOpen by remember { mutableStateOf(false) }
+        // 0 = drawer fully hidden, 1 = fully open. Dragging snaps this value so the drawer follows the finger;
+        // releasing animates it to the nearest settled state.
+        val fullscreenDrawerProgress = remember { Animatable(0f) }
+        val fullscreenDrawerScope = rememberCoroutineScope()
+        var fullscreenMenuHint by remember { mutableStateOf(false) }
+        var fullscreenHandleHighlight by remember { mutableStateOf(false) }
+        fun setFullscreenMenuOpen(open: Boolean) {
+            fullscreenMenuOpen = open
+            if (open) {
+                fullscreenMenuHint = false
+                // Mark the guide as learned only after the user actually opens the drawer once.
+                navigationPreferences.edit()
+                    .putBoolean("fullscreen_drawer_guide_seen", true)
+                    .apply()
+            }
+            fullscreenDrawerScope.launch {
+                fullscreenDrawerProgress.animateTo(
+                    if (open) 1f else 0f,
+                    tween(if (open) 220 else 180, easing = FastOutSlowInEasing),
+                )
+            }
+        }
+
+        LaunchedEffect(Unit) {
+            // Old versions recorded that a hint was shown, even when the drawer stayed closed.
+            val learned = navigationPreferences.getBoolean("fullscreen_drawer_guide_seen", false)
+            fullscreenHandleHighlight = true
+            fullscreenMenuHint = !learned
+            delay(if (learned) 1800L else 5000L)
+            fullscreenMenuHint = false
+            fullscreenHandleHighlight = false
+        }
+        FullscreenDrawerOverlay(
+            state = state,
+            drawerProgress = fullscreenDrawerProgress,
+            menuOpen = fullscreenMenuOpen,
+            hintVisible = fullscreenMenuHint,
+            highlighted = fullscreenHandleHighlight,
+            onOpen = { setFullscreenMenuOpen(true) },
+            onDismissHint = { fullscreenMenuHint = false },
+            onClose = { setFullscreenMenuOpen(false) },
+            onExit = onBack,
+            onPip = onPip,
+            onStop = {
+                service.stopCarLife()
+                onBack()
+            },
+        )
+    }
+
+    @Composable
+    @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+    private fun FullscreenDrawerOverlay(
+        state: ProjectionState,
+        drawerProgress: Animatable<Float, AnimationVector1D>,
+        menuOpen: Boolean,
+        hintVisible: Boolean,
+        highlighted: Boolean,
+        onOpen: () -> Unit,
+        onDismissHint: () -> Unit,
+        onClose: () -> Unit,
+        onExit: () -> Unit,
+        onPip: () -> Unit,
+        onStop: () -> Unit,
+    ) {
+        val scope = rememberCoroutineScope()
+        // Root-level overlay with a higher zIndex than the preview (and shared preview host) so the
+        // drawer and guide stay above the projection surface in fullscreen.
+        BoxWithConstraints(Modifier.fillMaxSize().zIndex(3f)) {
+            val drawerWidth = (maxWidth * 0.38f).coerceAtMost(360.dp)
+                .coerceAtLeast(minOf(280.dp, maxWidth * 0.86f))
+            val density = LocalDensity.current
+            val drawerWidthPx = with(density) { drawerWidth.toPx() }
+            val openThreshold = with(density) { 24.dp.toPx() }
+            val closeThreshold = with(density) { 48.dp.toPx() }
+            // Keep the activation strip narrow so the map remains touchable:
+            // swipe left to open the drawer, including gestures that start right at the bezel.
+            Box(
+                Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight(0.65f)
+                    .width(24.dp)
+                    .systemGestureExclusion()
+                    .pointerInput(drawerWidthPx) {
+                        var drag = 0f
+                        var startProgress = 0f
+                        var snapJob: Job? = null
+                        detectHorizontalDragGestures(
+                            onDragStart = {
+                                drag = 0f
+                                startProgress = drawerProgress.value
+                            },
+                            onHorizontalDrag = { change, dragAmount ->
+                                drag += dragAmount
+                                change.consume()
+                                snapJob?.cancel()
+                                snapJob = scope.launch {
+                                    drawerProgress.snapTo(
+                                        (startProgress - drag / drawerWidthPx).coerceIn(0f, 1f),
+                                    )
+                                }
+                            },
+                            onDragEnd = {
+                                snapJob?.cancel()
+                                if (drag <= -openThreshold) {
+                                    onDismissHint()
+                                    onOpen()
+                                } else {
+                                    onClose()
+                                }
+                            },
+                            onDragCancel = {
+                                snapJob?.cancel()
+                                onClose()
+                            },
+                        )
+                    },
+            )
+            BackHandler(enabled = menuOpen) { onClose() }
+            if (drawerProgress.value > 0f || menuOpen) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = drawerProgress.value * 0.45f }
+                        .background(UiColor.Black)
+                        .pointerInput(Unit) { detectTapGestures { onClose() } },
+                )
+            }
+            // Drawer and rail indicator share one container, offset by the same drawer progress so
+            // the rail travels with the drawer in the same layout pass. The rail is draw-only (no
+            // input modifiers) so touches pass through to the projection; the 24dp edge strip above
+            // is the only activation area.
+            val railWidth = 4.dp
+            val railGap = 8.dp
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .width(drawerWidth + railWidth + railGap * 2)
+                    .offset {
+                        IntOffset(
+                            (drawerWidthPx * (1f - drawerProgress.value)).roundToInt(),
+                            0,
+                        )
+                    },
+            ) {
+                val railHighlighted = highlighted || hintVisible
+                Box(
+                    Modifier
+                        .align(Alignment.CenterStart)
+                        .padding(start = railGap)
+                        .width(railWidth)
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(
+                            MaterialTheme.colorScheme.surface.copy(
+                                alpha = if (railHighlighted) 0.88f else 0.48f,
+                            ),
+                        ),
+                )
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .fillMaxHeight()
+                        .width(drawerWidth)
+                        .systemGestureExclusion()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {},
+                        )
+                        .pointerInput(drawerWidthPx) {
+                            var drag = 0f
+                            var startProgress = 1f
+                            var snapJob: Job? = null
+                            detectHorizontalDragGestures(
+                                onDragStart = {
+                                    drag = 0f
+                                    startProgress = drawerProgress.value
+                                },
+                                onHorizontalDrag = { change, dragAmount ->
+                                    drag += dragAmount
+                                    if (drag > 0f) change.consume()
+                                    snapJob?.cancel()
+                                    snapJob = scope.launch {
+                                        drawerProgress.snapTo(
+                                            (startProgress - drag / drawerWidthPx).coerceIn(0f, 1f),
+                                        )
+                                    }
+                                },
+                                onDragEnd = {
+                                    snapJob?.cancel()
+                                    if (drag < closeThreshold) onOpen() else onClose()
+                                },
+                                onDragCancel = {
+                                    snapJob?.cancel()
+                                    onOpen()
+                                },
+                            )
+                        },
+                    color = MaterialTheme.colorScheme.surface,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    shape = RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp),
+                    tonalElevation = 0.dp,
+                    shadowElevation = 12.dp,
+                ) {
+                    Column(
+                        Modifier
+                            .fillMaxSize()
+                            .windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility)
+                            .safeDrawingPadding()
+                            .verticalScroll(rememberScrollState())
+                            .padding(vertical = 8.dp),
+                    ) {
+                        Setting(
+                            ImageVector.vectorResource(R.drawable.ic_fullscreen_exit),
+                            Blue,
+                            "退出全屏",
+                            chevron = false,
+                        ) { onExit() }
+                        Rule()
+                        if (state.carLifeRunning && packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+                            Setting(
+                                ImageVector.vectorResource(R.drawable.ic_pip),
+                                Indigo,
+                                "悬浮窗",
+                                chevron = false,
+                            ) { onPip() }
+                            Rule()
+                        }
+                        Setting(
+                            ImageVector.vectorResource(R.drawable.ic_stop_carlife),
+                            Red,
+                            "停止 CarLife",
+                            chevron = false,
+                        ) { onStop() }
+                    }
+                }
+            }
+            AnimatedVisibility(
+                visible = hintVisible,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility)
+                    .safeDrawingPadding()
+                    .padding(end = 20.dp),
+                enter = fadeIn(tween(200)),
+                exit = fadeOut(tween(300)),
+                label = "CarLife fullscreen guide",
+            ) {
+                Row(
+                    Modifier
+                        .widthIn(max = 230.dp)
+                        .background(
+                            MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.92f),
+                            RoundedCornerShape(14.dp),
+                        )
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Column {
+                        Text(
+                            "从右缘向左滑动",
+                            color = MaterialTheme.colorScheme.inverseOnSurface,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            "打开全屏菜单",
+                            color = MaterialTheme.colorScheme.inverseOnSurface.copy(alpha = 0.78f),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    Icon(
+                        Icons.AutoMirrored.Outlined.ArrowBack,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.inverseOnSurface,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun PreviewHost(host: PreviewHostState, service: ProjectionService) {
+        val slot = host.slot ?: return
+        val density = LocalDensity.current
+        val rootOrigin = host.rootOrigin
+        // Home bounds are stored in the scroll content's space; fullscreen bounds are on-screen.
+        val bounds = slot.bounds
+        val onScreen = slot.present
+        val homeScroll = if (slot.kind == PreviewSlotKind.Home) host.homeScroll else null
+        val x = (bounds.left - rootOrigin.x).roundToInt()
+        val baseTop = bounds.top - rootOrigin.y
+        val width = with(density) { bounds.width.toDp() }
+        val height = with(density) { bounds.height.toDp() }
+        val radius = RoundedCornerShape(slot.radius)
+        val viewport = slot.viewport
+
+        var modifier = Modifier
+            .zIndex(if (slot.active) 2f else -1f)
+            .offset {
+                // Read ScrollState.value during placement so the overlay moves in the same layout
+                // frame as the scrolled home content instead of a frame late via state feedback.
+                val scroll = homeScroll?.value ?: 0
+                val top = if (onScreen) (baseTop - scroll).roundToInt() else PREVIEW_OFFSCREEN_OFFSET
+                IntOffset(x, top)
+            }
+            .size(width, height)
+        if (viewport != null) {
+            modifier = modifier.drawWithContent {
+                val scroll = homeScroll?.value ?: 0
+                clipRect(
+                    left = viewport.left - bounds.left,
+                    top = viewport.top - baseTop + scroll,
+                    right = viewport.right - bounds.left,
+                    bottom = viewport.bottom - baseTop + scroll,
+                ) {
+                    this@drawWithContent.drawContent()
+                }
+            }
+        }
+        modifier = modifier.clip(radius)
+        slot.border?.let { border ->
+            modifier = modifier.border(1.dp, border, radius)
+        }
+
+        var generation by remember(service) { mutableStateOf(0) }
+        LaunchedEffect(service, resumed, slot.active, slot.present, slot.kind, homeScroll, viewport, bounds) {
+            if (!resumed || !slot.active || !slot.present) return@LaunchedEffect
+            val guard = PreviewStallGuard()
+            while (true) {
+                val scroll = homeScroll?.value ?: 0
+                val visible = viewport == null || bounds.translate(0f, -scroll.toFloat()).overlaps(viewport)
+                val sample = if (visible && service.state.value.pictureReady) service.previewProgress() else null
+                if (guard.sample(sample)) {
+                    android.util.Log.i("CarWithinPreview", "接收持续但预览停滞，重建本机预览")
+                    generation++
+                }
+                delay(750)
+            }
+        }
+        Box(modifier) {
+            androidx.compose.runtime.key(service, generation) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { previewView(it, service) },
+                )
+            }
+            val card by service.batteryCard.frame.collectAsState()
+            // Keep the BMS layer above the shared texture in both fullscreen and the home card.
+            BatteryOverlay(card, Modifier.fillMaxSize())
+        }
+    }
+
     private fun previewView(context: Context, service: ProjectionService) = PreviewView(context, service, { fullAmapEnabled }) {
         if (!service.state.value.fullAmapPending) {
             val state = service.state.value
@@ -2545,24 +3113,6 @@ private val Green = UiColor(0xFF357E46)
 private val Gray = UiColor(0xFF686870)
 
 @Composable
-private fun FullscreenDrawerAction(label: String, danger: Boolean = false, onClick: () -> Unit) {
-    TextButton(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
-        shape = RoundedCornerShape(0.dp),
-        contentPadding = PaddingValues(horizontal = 22.dp, vertical = 12.dp),
-    ) {
-        Text(
-            label,
-            modifier = Modifier.weight(1f),
-            color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-            textAlign = TextAlign.Start,
-            style = MaterialTheme.typography.bodyLarge,
-        )
-    }
-}
-
-@Composable
 private fun NavigationButton(
     icon: ImageVector, label: String, modifier: Modifier = Modifier, primary: Boolean = false, onClick: () -> Unit,
 ) {
@@ -2582,7 +3132,7 @@ internal fun Group(
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         if (title != null) Text(title, Modifier.padding(horizontal = 18.dp),
             style = titleStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Surface(shape = RoundedCornerShape(25.dp), color = MaterialTheme.colorScheme.surface) {
+        Surface(shape = RoundedCornerShape(19.dp), color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.fillMaxWidth(), content = content)
         }
     }
@@ -2609,8 +3159,8 @@ internal fun Setting(
     val detailBelow = LocalDensity.current.fontScale >= 1.3f
     BoxWithConstraints(Modifier.fillMaxWidth().then(action).heightIn(min = 56.dp)
         .padding(horizontal = 18.dp, vertical = 10.dp)) {
-        val inlineDetail = !detailBelow && maxWidth >= 255.dp
-        val detailWidth = if (label.length <= 4) maxWidth * 0.54f else maxWidth * 0.42f
+        val inlineDetail = !detailBelow && maxWidth >= 255.dp && (detail == null || detail.length <= 13) && (label.length <= 7 || (detail?.length ?: 0) <= 4)
+        val detailWidth = if (label.length <= 4) maxWidth * 0.45f else maxWidth * 0.36f
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(29.dp).background(if (enabled) accent else colors.surfaceVariant, RoundedCornerShape(7.dp)),
                 contentAlignment = Alignment.Center) {
@@ -2645,7 +3195,7 @@ private class PreviewView(
     private val fullAmapEnabled: () -> Boolean,
     private val openAmap: () -> Unit,
 ) :
-    SurfaceView(context), SurfaceHolder.Callback {
+    TextureView(context), TextureView.SurfaceTextureListener {
     private var surface: android.view.Surface? = null
     private var dragging = false
     private var lastX = 0f
@@ -2653,26 +3203,32 @@ private class PreviewView(
     private var dockDown: Pair<Float, Float>? = null
     private var gesture = 0
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-    private val ui = Handler(Looper.getMainLooper())
 
     init {
-        holder.addCallback(this)
+        surfaceTextureListener = this
         contentDescription = "CarLife 画面与触控区域"
     }
 
-    override fun surfaceCreated(holder: SurfaceHolder) {
-        surface = holder.surface
-        service.attachPreview(holder.surface)
+    override fun onSurfaceTextureAvailable(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
+        val next = android.view.Surface(surfaceTexture)
+        surface = next
+        service.attachPreview(next)
     }
 
-    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+    override fun onSurfaceTextureSizeChanged(surfaceTexture: SurfaceTexture, width: Int, height: Int) = Unit
 
-    override fun surfaceDestroyed(holder: SurfaceHolder) {
+    override fun onSurfaceTextureDestroyed(surfaceTexture: SurfaceTexture): Boolean {
         gesture++
         cancelTouch()
-        surface?.let(service::detachPreview)
+        surface?.let { current ->
+            service.detachPreview(current)
+            current.release()
+        }
         surface = null
+        return true
     }
+
+    override fun onSurfaceTextureUpdated(surfaceTexture: SurfaceTexture) = Unit
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
@@ -2740,19 +3296,16 @@ private class PreviewView(
 
         val serial = gesture
         // Scale the whole video frame first. The decoder buffer size can differ from the view size.
-        val pixels = Bitmap.createBitmap(320, 150, Bitmap.Config.ARGB_8888)
-        try {
-            PixelCopy.request(this, pixels, { result ->
-                val isAmap = result == PixelCopy.SUCCESS && AmapDock.matches(
-                    pixels.getPixel(7, 40), pixels.getPixel(10, 44), pixels.getPixel(12, 46))
-                pixels.recycle()
-                if (gesture == serial && isAttachedToWindow && service.state.value.pictureReady) {
-                    if (isAmap && fullAmapEnabled()) openAmap() else forward()
-                }
-            }, ui)
-        } catch (_: IllegalArgumentException) {
-            pixels.recycle()
+        val pixels = runCatching { getBitmap(320, 150) }.getOrNull()
+        if (pixels == null) {
             forward()
+            return
+        }
+        val isAmap = AmapDock.matches(
+            pixels.getPixel(7, 40), pixels.getPixel(10, 44), pixels.getPixel(12, 46))
+        pixels.recycle()
+        if (gesture == serial && isAttachedToWindow && service.state.value.pictureReady) {
+            if (isAmap && fullAmapEnabled()) openAmap() else forward()
         }
     }
 
